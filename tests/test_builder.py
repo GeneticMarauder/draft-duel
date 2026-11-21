@@ -43,6 +43,13 @@ def test_parses_normal_dfc_and_split_cards() -> None:
     assert "Fire" in fire_ice.front.text and "Ice" in fire_ice.front.text
 
 
+def test_color_identity_is_kept_in_wubrg_order() -> None:
+    assert card_from_scryfall({**SPLIT, "color_identity": ["R", "U"]}).colors == "UR"
+    assert card_from_scryfall({**NORMAL, "color_identity": ["R"]}).colors == "R"
+    assert card_from_scryfall({**NORMAL, "color_identity": []}).colors == ""
+    assert card_from_scryfall(DFC).colors == "", "no identity listed: colorless"
+
+
 def _cards(n: int, dfc_every: int = 0) -> list[Card]:
     out = []
     for i in range(n):
@@ -92,7 +99,7 @@ def test_save_structure() -> None:
 def test_cards_carry_deck_editor_data_and_basics_reach_the_script() -> None:
     import json
 
-    cards = [Card("a", Face("Bolt", "", "u/a"), cmc=1, is_land=False),
+    cards = [Card("a", Face("Bolt", "", "u/a"), cmc=1, is_land=False, colors="R"),
              Card("b", Face("Wasteland", "", "u/b"), cmc=0, is_land=True)]
     basics = [Card("p", Face("Plains", "", "u/p"), is_land=True)]
     fronts, _ = assign_slots(cards + basics)
@@ -101,8 +108,8 @@ def test_cards_carry_deck_editor_data_and_basics_reach_the_script() -> None:
 
     deck = next(o for o in save["ObjectStates"] if o["Name"] == "Deck")
     notes = [json.loads(c["GMNotes"]) for c in deck["ContainedObjects"]]
-    assert notes == [{"id": "a", "cmc": 1, "land": False, "basic": False},
-                     {"id": "b", "cmc": 0, "land": True, "basic": False}]
+    assert notes == [{"id": "a", "cmc": 1, "land": False, "basic": False, "colors": "R"},
+                     {"id": "b", "cmc": 0, "land": True, "basic": False, "colors": ""}]
     header = save["LuaScript"].split("\n", 1)[0]
     lands = json.loads(header.removeprefix("BASIC_LANDS_JSON = [==[").removesuffix("]==]"))
     assert [b["Nickname"] for b in lands] == ["Plains"]
@@ -571,6 +578,31 @@ def test_four_player_save_seats_four_and_runs_the_queue_draft() -> None:
             assert xml.count(f'id="{element}_{color}"') == 1, f"{element} for {color}"
         assert f'id="land_{color}_Forest"' in xml
     assert "{seat}" not in xml and "<!--SEAT-->" not in xml
+
+
+def test_eight_player_save_seats_four_humans_in_a_pod_of_eight() -> None:
+    import json
+
+    from draft_duel.seats import EIGHT, FOUR, TABLES
+
+    assert TABLES[8] is EIGHT and EIGHT.seats == FOUR.seats, "the pod sits at the four-player table"
+    assert EIGHT.cpus == ("CPU 1", "CPU 2", "CPU 3", "CPU 4")
+    assert EIGHT.pod[::2] == FOUR.colors, "a CPU sits between each pair of players, passing order kept"
+    assert "draft" not in FOUR.script_header()
+
+    cards = [Card("a", Face("Bolt", "", "u/a"), colors="R")]
+    fronts, _ = assign_slots(cards)
+    sheets = {s.sheet_id: Sheet(s.sheet_id, "s.jpg", "https://h/s.jpg") for s in fronts}
+    save = build_save([Cube("lsv", "LSV Cube", cards)], sheets, "https://h/back.jpg",
+                      zones_url="https://h/z.jpg", table=EIGHT)
+    assert save["SaveName"] == "Draft Duel 8P" and "8-player booster draft" in save["Note"]
+    assert [h["FogColor"] for h in save["ObjectStates"] if h["Name"] == "HandTrigger"] == list(FOUR.colors)
+    lua = save["LuaScript"]
+    seats_line = next(x for x in lua.splitlines() if x.startswith("SEATS_JSON = "))
+    header = json.loads(seats_line.removeprefix("SEATS_JSON = [==[").removesuffix("]==]"))
+    assert header["draft"] == {"order": list(EIGHT.pod), "pack": 15, "picks": 1, "sync": True, "bots": "colors"}
+    assert "BotDrafter = {}" in lua and "QueueDraft = {}" in lua
+    assert 'id="ready_CPU' not in save["XmlUI"], "CPU seats get no UI"
 
 
 def test_the_duel_ui_keeps_its_two_seats() -> None:

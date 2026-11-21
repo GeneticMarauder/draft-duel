@@ -73,7 +73,8 @@ Only add the LLM extra (`agent-core[llm]`) if this project calls an LLM at runti
 ## Architecture
 
 Builds **Draft Duel**, a Tabletop Simulator (TTS) save for a 1v1 pick-from-5 cube draft, and
-**Draft Duel 4P**, the same mod for four players with a queue draft. Each save
+**Draft Duel 4P**, the same mod for four players with a queue draft, and **Draft Duel 8P**, an
+eight-player booster draft at the 4P table for one to four players, CPU drafters filling the pod. Each save
 offers several cubes (default: the LSV Cube from CubeCobra and the latest MTGO Vintage Cube); players
 pick one at the table before the draft. Both saves share the sheets, tokens and props. Two halves:
 
@@ -82,14 +83,18 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   MTG EDH table: White and Red along -z, Green and Blue along +z, each a quarter centred `QUARTER_X` 22.1
   from the middle; seats in passing order). A `Table` has the save `name`, `seats` (`color`, `side`, `x`),
   `hand_d`/`hand_w`, `mat_w` (44 or 38; mats are always 16 deep) and the painted `panel_w`;
-  `script_header()` reaches the script as `SEATS_JSON`.
+  `script_header()` reaches the script as `SEATS_JSON`. `EIGHT` sits at `FOUR`'s seats and adds `pod` (the
+  passing order with every seat taken: White, CPU 1, Red, CPU 2, Green, CPU 3, Blue, CPU 4), `pack_size` 15 and
+  `picks_per_turn` 1; with a `pod` the header carries `draft` (`order`, `pack`, `picks`, `sync`, `bots`).
+  `Table.cpus` lists the pod seats that have no place at the table.
 - `cubes.py` — `CUBES` registry (`CubeSource`: `key` saved with the game, display `name`, `kind`, `ref`).
   `cubecobra` sources use `fetch_cube_ids` (owner's printings, plus the cube's basics); the `mtgo` source
   reads MTGO's official page (`MTGO_VINTAGE_URL`, always the latest iteration) with `parse_mtgo_cardlist`
   (first Color | Card table = current list; the page also has the changelist and the previous list)
   and looks names up on Scryfall. `resolve` also accepts `cubecobra:<id>`. The first cube in `--cubes`
   is on the table at load; basics come from the first cube that lists them, else by name.
-- `sources.py` — CubeCobra mainboard ids → Scryfall `/cards/collection` → `Card`s; `fetch_cards_by_name`
+- `sources.py` — (`Card.colors`: Scryfall color identity as WUBRG letters, written to GMNotes `colors` for
+  the CPU drafters) CubeCobra mainboard ids → Scryfall `/cards/collection` → `Card`s; `fetch_cards_by_name`
   batches names and falls back to `/cards/named?exact=` (the collection endpoint misses some split cards
   by full name, e.g. "Life // Death"); image
   downloads cached in `.cache/images/`. `CARD_SWAPS` replaces cube cards by name with cards we play
@@ -152,7 +157,8 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   counters. Our scripts only act on cards, so the props never interfere.
 - `live.py` — `uv run draft-duel-live exec "<lua>"` / `load`: tests in the running game through TTS's
   external-editor API (localhost:39999/39998), no screen needed (see verified-behaviours).
-- `cli.py` — orchestrates; writes `dist/Draft Duel.json` and `dist/Draft Duel 4P.json` (`render_all` →
+- `cli.py` — orchestrates; writes `dist/Draft Duel.json`, `dist/Draft Duel 4P.json` and `dist/Draft Duel 8P.json`
+  (the 8P save reuses the 4P table image and mats, so it adds no images) (`render_all` →
   `Rendered`: both tables' images and mats; it deletes every other image in `sheets/`, so one run must
   render everything both saves use), copies them into the TTS Saves
   folder when it exists, `--push` commits `sheets/` so raw.githubusercontent.com URLs resolve. Without
@@ -172,6 +178,16 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   without waiting for the table. 4 x 3 x 16 = 192 cards, 48 picks each. Both engines share the adapter's
   interface: `currentPack`, `queuedPacks`, `turnKey`, `canPick`, `pickers`, `addToPack(id, packId)`, and
   `pick` returning actions (`deal` with a `pack` id, `pick` with `turnOver`, `pass`, `finished`).
+  The 8P booster draft runs `QueueDraft` with 15-card packs, 1 pick a turn, `syncRounds` (a round's next
+  packs open for everyone at once, when every seat has finished) and `cpus` (summed up as "4 CPUs a-b/45" in
+  the status line, left out of "Sit at …"). `QueueDraft.pod(humans, size)` builds the pod for the seated players. A 15-card pack doesn't go round eight seats evenly, but every
+  seat still takes exactly 15 cards a round. 8 x 3 x 15 = 360 cards, 45 picks each.
+- `bot_drafter.lua` — `BotDrafter`, pure: how CPU seats pick. First `mustTake`: a bot (any bot, every save) never
+  passes the Power Nine, Sol Ring or Mana Crypt (`MUST_TAKE`, best first, by card name), so it takes one whenever
+  its pack has one. Otherwise picks 1-2 at random; their color identity
+  becomes the CPU's colors (`colorsAfter`; fewer than two colors fill up from later colored picks). Then
+  weighted random (`weight`): on-color 3, colorless 2, off-color but still within two colors 1, off-color 0;
+  nothing scoring → any card.
 - `table.lua` — TTS adapter. Seats come from `SEATS_JSON` (default: the 1v1 table): `COLORS` (passing
   order), `SEAT_X`, `SEAT_SIDE`, `PLAYERS`; every placement goes through owner-relative helpers (`ownerU`,
   `worldX`, `seatPoint`) and `seatAt(p)` (whose part of the table a point is in, replacing the old z-sign
@@ -179,11 +195,20 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   (pack 8 x 2 at 1.1x, queue stacks at `QUEUE_U`, deck columns u -15.8..15.8, tokens, cube parking).
   `layoutPack(color)` lays out a seat's current pack once per turn (`turnKey`: cards stay put between a
   seat's two picks), adds Draft buttons (`pickable`), and stacks queued packs face-down to its right;
+  **CPU seats** (§ CPU seats; 8P only): Start Draft builds the pod from the seated players with
+  `QueueDraft.pod(seated, 8)` (spread evenly: two players sit opposite, seats 1 and 5) and `setPod` sets
+  `DRAFT_ORDER`, `CPU_SEATS` and `PLAY` (the table seats in the draft; `onLoad` rebuilds them from the draft's
+  `colors`). An empty seat sits out: deck building, Ready, `startGame` and the UI loop over `PLAY`, not `COLORS`.
+  `isCpuSeat` is any pod seat with no place at the table.
+  A CPU's packs (dealt and passed) wait in a locked pile `STASH_HEIGHT` above the middle of the table,
+  invisible to every color (`stashPacks`, called by `layoutPack`, so `layoutPacks` re-hides them after a
+  reload and `!hide`); its picks are destroyed. CPU seats pick with `botPick` when `DRAFT.bots == "colors"`
+  (the 1v1 / 4P bots for empty seats pick at random, but also never pass a `MUST_TAKE` card); `botColors` persists. Start Draft refuses a cube smaller than the draft deals.
   `runActions` re-lays only the seats an action touched; every bot with a pick waiting is scheduled
   (`botWaiting`). Per side, from the middle out: the cube in the middle strip, the pack row
   (current pack: 5 cards at 1.5x, side by side, locked, with an on-card **Draft** button and a
   right-click "Draft this card"), then the 12x4 pick grid (0.65x). Bots draft for seats empty at
-  Start Draft. State persists via `onSave`/`onLoad` (buttons, menus and visibility are reapplied).
+  Start Draft (1v1 and 4P; in 8P an empty seat sits out). State persists via `onSave`/`onLoad` (buttons, menus and visibility are reapplied).
   Chat commands: `!draftdebug` (geometry dump), `!draftauto [n]` (random picks for testing).
   `computeLayout` measures card size and felt height from the cube (falling back to `FELT_Y` 0.96 when
   the cube hasn't settled); it runs from `onLoad` after 10 frames and again at Start Draft.

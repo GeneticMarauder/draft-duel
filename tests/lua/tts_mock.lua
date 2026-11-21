@@ -66,7 +66,10 @@ function Mock.newDeck(guid, count)
     local c = Mock.newObject(id, "Card")
     -- Mana values 0..7 and every sixth card a land, like the real GMNotes payload.
     local n = tonumber(id:sub(2), 16)
-    c.notes = string.format('{"id":"%s","cmc":%d,"land":%s,"basic":false}', id, n % 8, tostring(n % 6 == 0))
+    -- Color identity cycles through mono, colorless and two-color cards.
+    local identities = { "W", "U", "B", "R", "G", "", "UR", "WG", "B", "U" }
+    c.notes = string.format('{"id":"%s","cmc":%d,"land":%s,"basic":false,"colors":"%s"}', id, n % 8,
+      tostring(n % 6 == 0), identities[n % #identities + 1])
     c.name = "Card " .. id
     c.setPosition(params.position)
     if params.rotation then c.setRotation(params.rotation) end

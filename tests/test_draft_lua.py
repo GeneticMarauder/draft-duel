@@ -30,6 +30,7 @@ def make_lua(with_table: bool = False, table: Table = DUEL) -> LuaRuntime:
     lua = LuaRuntime(unpack_returned_tuples=True)
     lua.execute((LUA_DIR / "draft_core.lua").read_text(encoding="utf-8"))
     lua.execute((LUA_DIR / "queue_draft.lua").read_text(encoding="utf-8"))
+    lua.execute((LUA_DIR / "bot_drafter.lua").read_text(encoding="utf-8"))
     if with_table:
         lua.execute(MOCK.read_text(encoding="utf-8"))
         g = lua.globals()
@@ -1752,3 +1753,232 @@ def test_four_player_queue_draft_survives_a_reload() -> None:
     assert _pack_cards(g, "White") == [], "the second pick ends White's turn"
     red_queue = [o for o in g.Mock.objects.values() if o.kind == "Card" and g.seatAt(o.pos) == "Red" and o.rot.z == 180]
     assert len(red_queue) == 14
+
+
+# ------------------------------------------------------------------ eight players: booster draft with CPUs
+
+POD8 = ["White", "CPU 1", "Red", "CPU 2", "Green", "CPU 3", "Blue", "CPU 4"]
+
+
+def new_booster(lua: LuaRuntime):
+    colors = ",".join(f'"{c}"' for c in POD8)
+    return lua.eval(f'function() return QueueDraft.new({{colors={{{colors}}}, packSize=15, picksPerTurn=1, '
+                    f'syncRounds=true, cpus={{"CPU 1","CPU 2","CPU 3","CPU 4"}}}}) end')()
+
+
+def test_booster_draft_gives_eight_seats_45_picks_passing_left_right_left() -> None:
+    lua = make_lua()
+    core = new_booster(lua)
+    table = QueueTable(core)
+    table.run(core.start(core))
+    assert table.opened == POD8 and all(len(_current(core, c)) == 15 for c in POD8)
+    assert "Sit at White, Red, Green or Blue," in new_booster(lua).status(new_booster(lua))
+
+    picks_at_open = []
+    first_pass = {}
+    while not core.finished:
+        for color in _to_py(core.pickers(core)):
+            before = len(table.opened)
+            actions = table.run(pick(core, color, _current(core, color)[0])[0])
+            assert len([a for a in actions if a["type"] == "pick"]) == 1, "one card per turn"
+            for a in actions:
+                if a["type"] == "pass":
+                    first_pass.setdefault((_to_py(core.opened)[a["from"]], a["from"]), a["to"])
+            if len(table.opened) > before:
+                picks_at_open.append({c: int(core.pickCount(core, c)) for c in POD8})
+    assert all(int(core.pickCount(core, c)) == 45 for c in POD8)
+    assert table.next_id == 8 * 3 * 15, "nothing is discarded"
+    assert picks_at_open == [{c: 15 for c in POD8}, {c: 30 for c in POD8}], \
+        "the next pack opens for everyone at once, when every seat has finished the round"
+    assert first_pass[(1, "White")] == "CPU 1" and first_pass[(2, "White")] == "CPU 4" \
+        and first_pass[(3, "White")] == "CPU 1", "left, right, left"
+    assert first_pass[(1, "CPU 4")] == "White"
+    assert "Draft complete!" in core.status(core) and "4 CPUs 45/45" in core.status(core)
+
+
+def test_booster_draft_makes_a_fast_seat_wait_for_the_round_to_end() -> None:
+    lua = make_lua()
+    core = new_booster(lua)
+    table = QueueTable(core)
+    table.run(core.start(core))
+    # Everyone but Green drafts as far as they can: Green's packs pile up and nobody opens pack 2.
+    for _ in range(200):
+        for color in _to_py(core.pickers(core)):
+            if color != "Green":
+                table.run(pick(core, color, _current(core, color)[0])[0])
+    assert len(table.opened) == 8, "pack 2 waits for Green"
+    assert int(core.pickCount(core, "Green")) == 0 and len(_to_py(core.queues)["Green"]) > 1
+    status = core.status(core)
+    assert status.startswith("Round 1/3") and "Green 0/45" in status and "CPU 1" not in status
+    data = _to_py(core.serialize(core))
+    restored = lua.globals().QueueDraft.restore(lua.table_from(data, recursive=True))
+    assert restored.syncRounds and _to_py(restored.cpus) == ["CPU 1", "CPU 2", "CPU 3", "CPU 4"]
+
+
+def test_cpu_drafter_takes_two_random_picks_then_follows_their_colors() -> None:
+    lua = make_lua()
+    bd = lua.globals().BotDrafter
+    after = bd.colorsAfter
+    assert after("", 1, "R") == "R" and after("R", 2, "U") == "UR", "the first two picks set the colors"
+    assert after("R", 2, "WG") == "WRG", "a gold pick among the first two adds all its colors"
+    assert after("UR", 5, "G") == "UR", "two colors: settled"
+    assert after("", 3, "B") == "B" and after("B", 4, "WU") == "B", "colorless start fills up to two colors"
+    assert after("B", 4, "G") == "BG"
+
+    w = bd.weight
+    assert w("UR", 1, "W") == w("UR", 2, "G") == 1, "picks 1-2 ignore colors"
+    assert w("UR", 3, "U") == w("UR", 3, "UR") == 3 and w("UR", 3, "") == 2 and w("UR", 3, "W") == 0
+    assert w("R", 3, "G") == 1 and w("R", 3, "WG") == 0, "an open color still fits within two"
+
+    seq = iter([7, 1, 1])
+    nxt = lambda n: next(seq)
+    pack = lua.table_from(["W", "B", "U", "G", "R"])
+    assert bd.choose("UR", 3, pack, nxt) == 5, "roll 7 of 6: weights 0,0,3,0,3 -> the red card"
+    assert bd.choose("UR", 3, lua.table_from(["W", "G"]), nxt) == 1, "nothing on color: any card"
+    assert bd.choose("UR", 1, pack, nxt) == 1, "first pick: uniform"
+
+
+def _eight_table(humans: tuple[str, ...] = tuple(SEATS4), cube: int = 515) -> tuple[LuaRuntime, Any]:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = lua.globals()
+    g.Mock.setupFour(cube)
+    for color in SEATS4:
+        g.Player[color].seated = color in humans
+    g.onLoad("")
+    g.Mock.flush()
+    return lua, g
+
+
+def _cpu_cards(g) -> list:
+    """Cards held by CPU seats: in their invisible pile above the table."""
+    return [o for o in g.Mock.objects.values() if o.kind == "Card" and o.pos.y > 20]
+
+
+POD2 = ["White", "CPU 1", "CPU 2", "CPU 3", "Green", "CPU 4", "CPU 5", "CPU 6"]
+
+
+def test_pod_spreads_the_seated_players_evenly_and_fills_the_rest_with_cpus() -> None:
+    lua = make_lua()
+    pod = lua.globals().QueueDraft.pod
+
+    def order(*humans: str) -> list[str]:
+        lua_order, _ = pod(lua.table_from(list(humans)), 8)
+        return list(_lua_list(lua_order))
+
+    assert order(*SEATS4) == POD8
+    assert order("White", "Green") == POD2, "two players sit opposite: three CPUs between them each way"
+    assert order("Red", "Blue") == ["Red", "CPU 1", "CPU 2", "CPU 3", "Blue", "CPU 4", "CPU 5", "CPU 6"]
+    assert order("White", "Red", "Blue") == ["White", "CPU 1", "Red", "CPU 2", "CPU 3", "Blue", "CPU 4", "CPU 5"]
+    assert order("Green") == ["Green"] + [f"CPU {i}" for i in range(1, 8)]
+
+
+def test_eight_player_pod_fills_with_cpus_and_hides_their_packs() -> None:
+    _, g = _eight_table(humans=("White", "Green"))
+    assert g.PLAYERS == 4 and list(_lua_list(g.DRAFT_ORDER)) == POD8, "before the draft: every seat"
+    g.onStartClicked(g.Player.White)
+    assert list(_lua_list(g.DRAFT_ORDER)) == POD2 and list(_lua_list(g.PLAY)) == ["White", "Green"]
+    messages = list(_lua_list(g.Mock.messages))
+    assert any("Red, Blue are empty and sitting out" in m for m in messages)
+    assert not any("will draft for it" in m for m in messages), "no bot drafts a deck for an empty seat"
+    assert any("8 drafters" in m and "right for pack 2" in m for m in messages)
+    for color in ("White", "Green"):
+        assert len(_pack_cards(g, color)) == 15, f"{color} sees a 15-card pack"
+    for color in ("Red", "Blue"):
+        assert _pack_cards(g, color) == [], f"{color} sits out"
+    stash = _cpu_cards(g)
+    assert len(stash) == 6 * 15
+    assert all(o.locked and set(_lua_list(g.ALL_COLORS)) <= set(_lua_list(o.invisibleTo)) and len(o.buttons) == 0
+               for o in stash), "CPU packs are invisible to everyone"
+    status = g.Mock.ui["statusText"]
+    assert "6 CPUs" in status and "Red" not in status and "Blue" not in status
+
+    g.onDraftButton(_pack_cards(g, "White")[0], "White")
+    g.Mock.flush()
+    # The CPUs (and the empty seats) draft on until every pack waits for White or Green.
+    assert _cpu_cards(g) == []
+    queued = [o for o in g.Mock.objects.values() if o.kind == "Card" and o.rot.z == 180 and o.locked]
+    assert queued and all(g.seatAt(o.pos) in ("White", "Green") for o in queued)
+    assert all(len(o.buttons) == 0 for o in queued), "queued packs carry no Draft buttons"
+
+
+def test_eight_player_draft_against_cpus_reaches_deck_building_and_the_game() -> None:
+    lua, g = _eight_table(humans=("White", "Green"))
+    schedule = g.scheduleBotPick
+    g.scheduleBotPick = lambda color: None  # CPUs hold their packs while we reload
+    g.onStartClicked(g.Player.Green)
+    g.onDraftButton(_pack_cards(g, "White")[0], "White")
+    g.Mock.flush()
+    saved = g.onSave()  # a reload mid-draft: TTS forgets buttons, menus and visibility
+    for o in g.Mock.objects.values():
+        o.buttons = lua.table()
+        o.menu = lua.table()
+        o.invisibleTo = lua.table()
+    g.onLoad(saved)
+    g.Mock.flush()
+    stash = _cpu_cards(g)
+    assert len(stash) == 6 * 15 + 14, "CPU 1 holds White's pack too"
+    assert all(set(_lua_list(g.ALL_COLORS)) <= set(_lua_list(o.invisibleTo)) for o in stash), "re-hidden after reload"
+    assert len(_pack_cards(g, "Green")) == 15 and _pack_cards(g, "White") == []
+    g.scheduleBotPick = schedule
+    g.promptPicker()  # and they carry on drafting
+    g.Mock.flush()
+
+    assert g.onChat("!draftauto 89", g.Player.Green) is False
+    g.Mock.flush()
+    assert g.Mock.ui["statusText"].startswith("Deck building")
+    assert len(g.Mock.objects["c00001"].cards) == 515 - 8 * 45, "8 seats x 3 packs x 15 cards dealt"
+    assert _cpu_cards(g) == [], "CPU picks leave the game"
+    for color in SEATS4:
+        mine = [o for o in _deck_cards(g) if g.seatAt(o.pos) == color]
+        assert len(mine) == (45 if color in ("White", "Green") else 0), f"{color}'s deck"
+    colors = _to_py(g.onSave() and json.loads(g.onSave())["botColors"])
+    assert set(colors) == {f"CPU {i}" for i in range(1, 7)}
+    assert all(1 <= len(c) <= 5 for c in colors.values()), "each CPU follows the colors of its first picks"
+    assert list(_lua_list(g.PLAY)) == ["White", "Green"], "the reload kept who sat out"
+
+    g.onReadyClicked(g.Player.White)
+    g.Mock.flush()
+    assert g.Mock.ui["statusPanel.active"] != "false", "Green isn't ready yet"
+    g.onReadyClicked(g.Player.Red)  # nobody's seat: does nothing
+    g.onReadyClicked(g.Player.Green)
+    g.Mock.flush()
+    assert g.Mock.ui["statusPanel.active"] == "false", "the game is on: nobody waits for Red or Blue"
+    assert sorted(o.name for o in g.Mock.objects.values() if o.kind == "Counter") == ["Green life", "White life"]
+    assert _to_py(g.Mock.dealt) == {"White": 7, "Green": 7}, "only the players are dealt a hand"
+
+
+def test_eight_player_draft_refuses_a_cube_too_small_for_eight() -> None:
+    _, g = _eight_table(cube=300)
+    g.onStartClicked(g.Player.White)
+    assert any("this draft deals 360" in m for m in _lua_list(g.Mock.messages))
+    assert g.Mock.ui["startButton.active"] != "false", "the draft has not started"
+    assert len(g.Mock.objects["c00001"].cards) == 300
+
+
+def test_bots_never_pass_power_sol_ring_or_mana_crypt_unless_the_pack_has_two() -> None:
+    lua = make_lua()
+    must = lua.globals().BotDrafter.mustTake
+    names = lambda *n: lua.table_from(list(n))
+    assert must(names("Lightning Bolt", "Sol Ring", "Counterspell")) == 2
+    assert must(names("Sol Ring", "Mox Ruby", "Black Lotus")) == 3, "the best of several: Black Lotus"
+    assert must(names("Mana Crypt", "Sol Ring")) == 1
+    assert must(names("Timetwister", "Mox Emerald")) == 2
+    assert must(names("Lightning Bolt", "Mox Diamond")) is None, "only the Power Nine, Sol Ring and Mana Crypt"
+    assert len(list(_lua_list(lua.globals().BotDrafter.MUST_TAKE))) == 11
+
+
+def test_cpu_takes_black_lotus_from_its_first_pack_and_passes_the_sol_ring_it_must() -> None:
+    _, g = _eight_table(humans=("White", "Green"))
+    g.onStartClicked(g.Player.White)
+    # CPU 3 passes to Green in pack 1. Its pile is the third of six above the table.
+    cpu3 = sorted((o for o in _cpu_cards(g) if abs(o.pos.x - g.stashPosition("CPU 3", 1).x) < 0.1),
+                  key=lambda o: o.pos.y)
+    assert len(cpu3) == 15
+    cpu3[4].name, cpu3[9].name = "Sol Ring", "Black Lotus"
+    lotus, ring = cpu3[9].guid, cpu3[4].guid
+    g.Mock.flush()  # the CPUs pick until every pack waits for White or Green
+    assert lotus not in g.Mock.objects, "CPU 3 took Black Lotus (a CPU's picks leave the game)"
+    assert ring in g.Mock.objects and g.seatAt(g.Mock.objects[ring].pos) == "Green", \
+        "it had to pass Sol Ring, so Green gets it"

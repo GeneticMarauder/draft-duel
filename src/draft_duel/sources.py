@@ -61,7 +61,9 @@ def card_from_scryfall(data: dict[str, Any]) -> Card:
     """
     faces = data.get("card_faces") or []
     front_type = faces[0].get("type_line", "") if faces else data.get("type_line", "")
-    common = {"scryfall_id": data["id"], "cmc": data.get("cmc", 0), "is_land": "Land" in front_type}
+    identity = data.get("color_identity") or []
+    common = {"scryfall_id": data["id"], "cmc": data.get("cmc", 0), "is_land": "Land" in front_type,
+              "colors": "".join(c for c in "WUBRG" if c in identity)}
     if faces and "image_uris" not in data:
         front, back = faces[0], faces[1]
         return Card(

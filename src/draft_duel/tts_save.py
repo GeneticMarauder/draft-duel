@@ -54,8 +54,10 @@ def deck_entry(sheet: Sheet, back_url: str) -> dict[str, Any]:
 
 
 def card_note(card: Card, basic: bool = False) -> str:
-    """GMNotes payload the deck editor reads: id, mana value, land and basic-land flags."""
-    return json.dumps({"id": card.scryfall_id, "cmc": card.cmc, "land": card.is_land, "basic": basic})
+    """GMNotes payload the script reads: id, mana value, land and basic-land flags, and color identity
+    (WUBRG letters; the eight-player save's CPU drafters follow it)."""
+    return json.dumps({"id": card.scryfall_id, "cmc": card.cmc, "land": card.is_land, "basic": basic,
+                       "colors": card.colors})
 
 
 def _card_object(guid: str, name: str, text: str, note: str, slot: SheetSlot,
@@ -188,7 +190,8 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
     switch cubes. The decks stay JSON strings so loading the save decodes nothing.
     ``zones`` is the zone board (``zones.LAYOUT`` plus its image ``url``); without it
     the game has no board, only the default library spot. ``table`` gives the seats
-    (``SEATS_JSON``); both rules engines are included and the seat count picks one.
+    (``SEATS_JSON``, with the draft format for tables that have one); both rules engines and the CPU
+    drafter are included and the seat count picks one.
     """
     pkg = resources.files("draft_duel") / "lua"
     decks = ", ".join(f"[{json.dumps(key)}] = {lua_long_string(json.dumps(deck))}"
@@ -202,6 +205,7 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
               f"CUBE_DECKS = {{ {decks} }}\n")
     return (header + (pkg / "draft_core.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "queue_draft.lua").read_text(encoding="utf-8") + "\n"
+            + (pkg / "bot_drafter.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "table.lua").read_text(encoding="utf-8"))
 
 
@@ -303,7 +307,8 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
     ``zones_url`` is the zone board image (see ``zones.py``); ``table_url`` the
     table top (see ``tabletop.py``), on TTS's custom rectangle table (without it, ``Table_RPG``);
     ``props`` are extra objects for the table's ends (see ``props.py``). ``table`` is the
-    seating (``seats.DUEL``, or ``seats.FOUR`` for the four-player queue draft); ``mats``
+    seating (``seats.DUEL``, ``seats.FOUR`` for the four-player queue draft, or ``seats.EIGHT`` for the
+    eight-player booster draft with CPU drafters); ``mats``
     and ``table_url`` must be drawn for it.
     """
     if not cubes:
@@ -326,7 +331,13 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
     token_data = {"tokens": token_objects(tokens or [], sheets, back_url), "makers": makers or {}}
     note = (f"Draft Duel: a 1v1 pick-from-5 cube draft. Cubes: {names}. Choose one with the Cube button, "
             "sit at White and Red, then press Start Draft.")
-    if len(table.seats) > 2:
+    if table.pod:
+        note = (f"{table.name}: an {len(table.pod)}-player booster draft for 1 to {len(table.seats)} players. "
+                f"Cubes: {names}. Each player opens a {table.pack_size}-card pack, takes 1 and passes it (left, "
+                f"right, left; 3 packs, {3 * table.pack_size} picks). CPU drafters fill the pod; an empty seat "
+                f"sits out. Choose a cube with the Cube button, sit at {', '.join(table.colors)}, then press "
+                "Start Draft.")
+    elif len(table.seats) > 2:
         note = (f"Draft Duel 4P: a four-player queue draft. Cubes: {names}. Each player opens a 16-card pack, "
                 "takes 2 and passes it into the next player's queue (3 packs each, 48 picks). Choose a cube with "
                 "the Cube button, sit at White, Red, Green and Blue, then press Start Draft.")

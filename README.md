@@ -19,6 +19,24 @@ Each pack, the starting player (S) and the other player (O) take turns like this
 
 The starting player alternates every pack. 24 packs gives each player 48 cards.
 
+### Draft Duel 8P: an eight-player booster draft
+
+A classic booster draft for one to four people at the four-player table, with **CPU drafters filling the
+pod to eight**. Only the seats taken at Start Draft join in, spread evenly round the pod: four players
+alternate with CPUs (White → CPU 1 → Red → CPU 2 → Green → CPU 3 → Blue → CPU 4, and back to White);
+two players sit opposite each other with three CPUs between them each way. An empty seat sits out
+entirely: no deck, no game, and nobody waits for it. Everyone opens a **15-card pack, takes 1 card and
+passes it**: left for pack 1, right for pack 2, left again for pack 3, for 45 picks each. Pack 2 opens
+only when every drafter has finished pack 1, as at a real table. Packs passed to you wait face-down
+beside the one you're picking from.
+
+CPUs don't play; they just make the draft feel real. Each takes its first two picks at random, then
+sticks to those cards' colors (an artifact or colorless land among them leaves a color open for its next
+picks). No bot ever passes the Power Nine, Sol Ring or Mana Crypt: it takes one whenever its pack has
+one, and only passes one when the pack holds two. CPU packs are invisible to everyone, and what they
+draft leaves the game. The draft needs a cube of at least 360 cards. After the draft, deck building and
+play work as in the 4P save, for the players who drafted.
+
 ## Playing
 
 1. The host loads **Draft Duel** from *Games → Save & Load*. Your opponent just joins the game.
@@ -54,7 +72,8 @@ uv run draft-duel --push
 This downloads each cube's current list (CubeCobra for the LSV Cube, MTGO's official page for the
 Vintage Cube), gets card data and images from Scryfall, renders the card sheets into `sheets/`, pushes
 them to GitHub (Tabletop Simulator loads the images from there), and writes one save, **Draft Duel**,
-to `dist/` and to your Tabletop Simulator Saves folder.
+to `dist/` and to your Tabletop Simulator Saves folder. (It writes **Draft Duel 4P** and
+**Draft Duel 8P** too.)
 
 `--cubes` picks which cubes the save offers; the first is on the table when it loads
 (default `lsv,vintage`). Any CubeCobra cube works too: `--cubes lsv,vintage,cubecobra:<cube id>`.

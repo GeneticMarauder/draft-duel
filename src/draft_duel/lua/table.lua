@@ -9,6 +9,8 @@
 -- backs), picks are invisible to everyone but their owner.
 -- The four-player save (SEATS_JSON lists four seats) runs the queue draft
 -- instead (queue_draft.lua) on a table split into quarters; see § four players.
+-- The eight-player save sits at the same table and adds four CPU seats to the
+-- pod (SEATS_JSON draft.order); see § CPU seats.
 
 -- Seats from the SEATS_JSON header (seats.py): color, side (-1 = the -z edge,
 -- looking toward +z) and x (centre of the seat's part of the table), in
@@ -28,6 +30,24 @@ PLAYERS = #COLORS
 SEAT_HALF_W = 1000     -- half the width of a seat's part of the table (1v1: the whole side)
 if PLAYERS > 2 then SEAT_HALF_W = math.abs(SEAT_X[COLORS[1]]) end
 SEAT_NAMES = table.concat(COLORS, ", ", 1, PLAYERS - 1) .. " or " .. COLORS[PLAYERS]
+
+-- Draft format (SEATS_JSON draft, the eight-player save): every seat in passing
+-- order, CPU seats included (they have no place at the table), pack size, picks
+-- per turn, rounds in step, and how bots pick. Without it: the seats themselves.
+-- The header's order is the pod with every seat taken; Start Draft rebuilds it
+-- from the players who sat down (setPod), so an empty seat sits out.
+DRAFT = SEATS.draft or {}
+DRAFT_ORDER = nil      -- the draft's seats in passing order (setPod)
+CPU_SEATS = nil        -- the ones drafted by CPUs (no place at the table)
+PLAY = nil             -- the table seats in the draft and the games after it
+function setPod(order)
+  DRAFT_ORDER, CPU_SEATS, PLAY = order, {}, {}
+  for _, c in ipairs(order) do
+    if SEAT_X[c] == nil then table.insert(CPU_SEATS, c) else table.insert(PLAY, c) end
+  end
+end
+setPod(DRAFT.order or COLORS)
+function isCpuSeat(color) return SEAT_X[color] == nil end
 
 CUBE_GUID = "c00001"   -- the cube deck in a fresh save; a switched cube gets a new GUID
 HAND_GUIDS = { White = "a00001", Red = "a00002", Green = "a00003", Blue = "a00004" }
@@ -57,7 +77,8 @@ local cubeGuid = CUBE_GUID -- its GUID (changes when players switch cubes)
 local cubeKey = nil     -- which entry of CUBES is on the table
 CUBES = {}              -- { { key = ..., name = ..., count = ... }, ... } from CUBES_JSON
 local L = nil           -- measured sizes
-local bots = {}         -- color -> true for seats that were empty at Start Draft
+local bots = {}         -- color -> true for seats drafted by a bot: empty at Start Draft (1v1, 4P) or CPU (8P)
+local botColors = {}    -- color -> colors a CPU drafter follows (BotDrafter), e.g. "UR"
 local building = false  -- deck editor mode (after the draft)
 local deckCounts = {}   -- color -> { main, side, lands }
 local ready = {}        -- color -> true once their library and sideboard are gathered
@@ -262,7 +283,7 @@ function updateUI()
   UI.setAttribute("nextGameButton", "active", playing and "true" or "false")
   local started = draft and draft.started
   UI.setAttribute("startButton", "active", started and "false" or "true")
-  for _, color in ipairs(COLORS) do
+  for _, color in ipairs(PLAY) do
     UI.setAttribute("deck_" .. color, "active", building and "true" or "false")
     UI.setAttribute("ready_" .. color, "active", (building and not ready[color]) and "true" or "false")
     local c = deckCounts[color]
@@ -337,6 +358,7 @@ end
 -- after a first pick stay where they are.
 function layoutPack(color, force)
   if draft == nil or not draft.started or draft.finished or L == nil then return end
+  if isCpuSeat(color) then return stashPacks(color) end
   local cards = draft:currentPack(color)
   local key = draft:turnKey(color)
   if cards and (force or laidOut[color] ~= key) then
@@ -372,18 +394,19 @@ function layoutPack(color, force)
 end
 
 function layoutPacks(force)
-  for _, color in ipairs(COLORS) do layoutPack(color, force) end
+  for _, color in ipairs(DRAFT_ORDER) do layoutPack(color, force) end
 end
 
 local function dealTo(color, count, packId)
   for i = 1, count do
+    local at = isCpuSeat(color) and stashPosition(color, i) or seatPoint(color, 0, PACK_ROW_Z, L.tableY + 2 + i * 0.2)
     local card = cube.takeObject({
-      position = seatPoint(color, 0, PACK_ROW_Z, L.tableY + 2 + i * 0.2),
-      rotation = { x = 0, y = seatYaw(color), z = 180 },
+      position = at,
+      rotation = { x = 0, y = isCpuSeat(color) and 0 or seatYaw(color), z = 180 },
       smooth = false,
     })
     if card then
-      card.setHiddenFrom(othersThan(color))
+      if isCpuSeat(color) then card.setInvisibleTo(ALL_COLORS) else card.setHiddenFrom(othersThan(color)) end
       draft:addToPack(card.getGUID(), packId)
     end
   end
@@ -392,6 +415,10 @@ end
 local function placePick(color, id, slot)
   local card = getObjectFromGUID(id)
   if card == nil then return end
+  if isCpuSeat(color) then
+    card.destruct() -- a CPU's picks leave the game: nobody plays its deck
+    return
+  end
   makeUnpickable(card)
   card.setInvisibleTo(othersThan(color)) -- before it moves, so it is never seen
   card.setHiddenFrom({})
@@ -432,7 +459,7 @@ function runActions(actions)
       startDeckBuilding(true)
     end
   end
-  for _, color in ipairs(COLORS) do
+  for _, color in ipairs(DRAFT_ORDER) do
     if touched[color] then layoutPack(color) end
   end
   updateUI()
@@ -450,7 +477,8 @@ end
 
 local botWaiting = {} -- color -> true while a bot's pick is scheduled
 
--- Bot: takes a random card from its pack after a short pause.
+-- Bot: takes a card from its pack after a short pause: at random, or (the
+-- eight-player save, DRAFT.bots = "colors") as a CPU drafter (botPick).
 function scheduleBotPick(color)
   if botWaiting[color] then return end
   botWaiting[color] = true
@@ -458,9 +486,79 @@ function scheduleBotPick(color)
     botWaiting[color] = nil
     if draft == nil or not draft:canPick(color) then return end
     local cards = draft:currentPack(color)
-    local actions = draft:pick(color, cards[math.random(1, #cards)])
+    local id
+    if DRAFT.bots == "colors" then
+      id = botPick(color, cards)
+    else
+      id = cards[BotDrafter.mustTake(cardNames(cards)) or math.random(1, #cards)]
+    end
+    local actions = draft:pick(color, id)
     if actions then runActions(actions) end
   end, BOT_DELAY)
+end
+
+-- ---------------------------------------------------------------- CPU seats
+-- The eight-player save's pod (DRAFT_ORDER, built at Start Draft by setPod):
+-- the players who sat down, spread evenly round eight places, and a CPU seat in
+-- every other place (four players: White, CPU 1, Red, CPU 2, Green, CPU 3, Blue,
+-- CPU 4; two: three CPUs between them each way). An empty table seat sits out:
+-- no deck, no game. CPU seats have no place at the table and no player:
+-- their packs wait in a locked pile high above the middle of the table,
+-- invisible to everyone, and each card a CPU drafts is destroyed. They pick
+-- with BotDrafter: two random cards, then the colors of those picks (but never
+-- passing the Power Nine, Sol Ring or Mana Crypt).
+STASH_HEIGHT = 25      -- the CPU packs' pile floats this high above the felt (locked, invisible)
+
+function stashPosition(color, k)
+  local i = 0
+  for n, c in ipairs(CPU_SEATS) do
+    if c == color then i = n end
+  end
+  return { x = (i - (#CPU_SEATS + 1) / 2) * 3, y = (L and L.feltY or FELT_Y) + STASH_HEIGHT + k * 0.03, z = 0 }
+end
+
+-- Puts every card a CPU seat holds (current pack and queue) in its pile, out of everyone's sight.
+function stashPacks(color)
+  local k = 0
+  local function stash(id)
+    local card = getObjectFromGUID(id)
+    if card == nil then return end
+    k = k + 1
+    if pickable[id] then makeUnpickable(card) end -- a pack passed on from a player
+    card.setInvisibleTo(ALL_COLORS)
+    card.setLock(true)
+    card.setRotation({ x = 0, y = 0, z = 180 })
+    card.setPosition(stashPosition(color, k))
+  end
+  for _, id in ipairs(draft:currentPack(color) or {}) do stash(id) end
+  for _, pack in ipairs(draft:queuedPacks(color)) do
+    for _, id in ipairs(pack.cards) do stash(id) end
+  end
+end
+
+-- The names of cards (guids), in order ("" for a card not found).
+function cardNames(cards)
+  local names = {}
+  for i, id in ipairs(cards) do
+    local card = getObjectFromGUID(id)
+    names[i] = card and card.getName() or ""
+  end
+  return names
+end
+
+-- The card a CPU drafter takes from cards (guids): the Power Nine, Sol Ring or
+-- Mana Crypt whenever the pack has one, else BotDrafter's choice; updates the
+-- colors it follows.
+function botPick(color, cards)
+  local colors = {}
+  for i, id in ipairs(cards) do
+    colors[i] = cardInfo(getObjectFromGUID(id)).colors or ""
+  end
+  local n = draft:pickCount(color) + 1
+  local i = BotDrafter.mustTake(cardNames(cards))
+    or BotDrafter.choose(botColors[color] or "", n, colors, function(m) return math.random(1, m) end)
+  botColors[color] = BotDrafter.colorsAfter(botColors[color] or "", n, colors[i])
+  return cards[i]
 end
 
 function tryPick(color, card)
@@ -518,6 +616,7 @@ BASIC_ORDER = { "Plains", "Island", "Swamp", "Mountain", "Forest" }
 BUILD_CAMERA_DISTANCE = 38
 
 function cardInfo(obj)
+  if obj == nil then return {} end
   local ok, t = pcall(function() return JSON.decode(obj.getGMNotes()) end)
   if ok and type(t) == "table" then return t end
   return {}
@@ -639,7 +738,7 @@ end
 -- deck); false when resuming after a reload (keep the player's choices).
 function startDeckBuilding(forceMain)
   building = true
-  for _, color in ipairs(COLORS) do
+  for _, color in ipairs(PLAY) do
     layoutDeck(color, forceMain)
     frameCamera(color)
   end
@@ -720,7 +819,7 @@ end
 
 -- Starts the game once every library has formed (or the checks run out).
 function startWhenPilesSettle(tries)
-  for _, c in ipairs(COLORS) do
+  for _, c in ipairs(PLAY) do
     if not (piles[c] and piles[c].library) and tries > 0 then
       Wait.time(function() startWhenPilesSettle(tries - 1) end, PILE_POLL)
       return
@@ -747,19 +846,19 @@ function readyUp(color)
   if #side > 0 then gatherPile(color, side, SIDEBOARD_U, SIDEBOARD_D, "sideboard") end
   broadcastToAll(color .. " is ready to play.", { 0.6, 0.85, 1 })
   -- Bot seats ready up with whatever is in their deck.
-  for _, c in ipairs(COLORS) do
+  for _, c in ipairs(PLAY) do
     if bots[c] and not ready[c] then readyUp(c) end
   end
   updateUI()
   local all = true
-  for _, c in ipairs(COLORS) do
+  for _, c in ipairs(PLAY) do
     if not ready[c] then all = false end
   end
   if all then startWhenPilesSettle(PILE_TRIES + 8) end
 end
 
 function onReadyClicked(player)
-  if not inList(COLORS, player.color) then return end
+  if not inList(PLAY, player.color) then return end
   readyUp(player.color)
 end
 
@@ -790,9 +889,9 @@ function startGame()
       end
     end
   end
-  firstPlayer = COLORS[math.random(1, #COLORS)]
+  firstPlayer = PLAY[math.random(1, #PLAY)]
   mulligans, bottomOwed = {}, {}
-  for _, color in ipairs(COLORS) do
+  for _, color in ipairs(PLAY) do
     local lib = findLibrary(color)
     if lib and lib.type == "Deck" then
       lib.shuffle()
@@ -2102,7 +2201,10 @@ end
 
 -- The 1v1 save drafts pick-from-5 (DraftCore); more seats run the queue draft.
 function newDraft(first)
-  if PLAYERS > 2 then return QueueDraft.new({ colors = COLORS }) end
+  if PLAYERS > 2 then
+    return QueueDraft.new({ colors = DRAFT_ORDER, packSize = DRAFT.pack, picksPerTurn = DRAFT.picks,
+                            syncRounds = DRAFT.sync, cpus = CPU_SEATS })
+  end
   return DraftCore.new({ colors = COLORS, picksPerPlayer = 48, firstStarter = first })
 end
 
@@ -2120,17 +2222,45 @@ function onStartClicked(player)
   -- Measure now: onLoad's delayed layout may not have run yet (seen in TTS), and the
   -- cube has settled onto the table by the time anyone presses Start.
   computeLayout()
-  bots = {}
+  local first = COLORS[math.random(1, #COLORS)]
+  local needed = #DRAFT_ORDER * newDraft(first).picksPerPlayer
+  if PLAYERS > 2 and cube.getQuantity() < needed then
+    broadcastToAll("The " .. (cubeName(cubeKey) or "cube") .. " has " .. cube.getQuantity() .. " cards; this draft deals "
+      .. needed .. ". Choose a bigger cube.", { 1, 0.3, 0.3 })
+    return
+  end
+  local seated, empty = {}, {}
   for _, color in ipairs(COLORS) do
-    if not Player[color].seated then
+    table.insert(Player[color].seated and seated or empty, color)
+  end
+  bots, botColors = {}, {}
+  if DRAFT.order then
+    -- The eight-player pod: only the players who sat down take part; CPUs fill
+    -- every other place, with the players spread evenly round the pod.
+    if #seated == 0 then
+      broadcastToAll("Sit at " .. SEAT_NAMES .. " to start the draft.", { 1, 0.8, 0.3 })
+      return
+    end
+    setPod(QueueDraft.pod(seated, #DRAFT.order))
+    if #empty > 0 then
+      broadcastToAll(table.concat(empty, ", ") .. (#empty == 1 and " is" or " are")
+        .. " empty and sitting out: CPUs take the other places in the pod.", { 1, 0.8, 0.3 })
+    end
+  else
+    for _, color in ipairs(empty) do
       bots[color] = true
       broadcastToAll(color .. " seat is empty, so a bot will draft random cards for it.", { 1, 0.8, 0.3 })
     end
   end
-  local first = COLORS[math.random(1, #COLORS)]
+  for _, color in ipairs(CPU_SEATS) do bots[color] = true end
   draft = newDraft(first)
   cube.shuffle()
-  if PLAYERS > 2 then
+  if #CPU_SEATS > 0 then
+    broadcastToAll("Drafting the " .. (cubeName(cubeKey) or "cube") .. " with " .. #DRAFT_ORDER .. " drafters ("
+      .. #CPU_SEATS .. " CPUs between the players: " .. table.concat(DRAFT_ORDER, ", ") .. "). Everyone opens a pack of "
+      .. draft.packSize .. " and takes " .. draft.picksPerTurn .. " card at a time; pass left for pack 1, right for "
+      .. "pack 2, left for pack 3. The next pack opens when everyone has finished the last one.", { 0.6, 0.85, 1 })
+  elseif PLAYERS > 2 then
     broadcastToAll("Drafting the " .. (cubeName(cubeKey) or "cube") .. ". Everyone opens a pack of "
       .. draft.packSize .. ": take " .. draft.picksPerTurn .. " cards, then it joins the next player's queue "
       .. "(left in rounds 1 and 3, right in round 2). Packs passed to you wait face-down beside yours.",
@@ -2147,7 +2277,7 @@ function onSave()
   if draft == nil then return "" end
   local botList = {}
   for color in pairs(bots) do table.insert(botList, color) end
-  return JSON.encode({ draft = draft:serialize(), bots = botList,
+  return JSON.encode({ draft = draft:serialize(), bots = botList, botColors = botColors,
                        ready = ready, piles = piles, playing = playing, firstPlayer = firstPlayer,
                        booster = booster, owned = owned, tutored = tutored, gameNumber = gameNumber,
                        mats = mats, cubeKey = cubeKey, cubeGuid = cubeGuid, boards = boards,
@@ -2164,9 +2294,15 @@ function onLoad(saved)
     if ok then data = decoded end
   end
   if data and data.draft then
-    if data.draft.kind == "queue" then draft = QueueDraft.restore(data.draft) else draft = DraftCore.restore(data.draft) end
+    if data.draft.kind == "queue" then
+      draft = QueueDraft.restore(data.draft)
+      setPod(draft.colors) -- who sat down at Start Draft
+    else
+      draft = DraftCore.restore(data.draft)
+    end
     bots = {}
     for _, color in ipairs(data.bots or {}) do bots[color] = true end
+    botColors = data.botColors or {}
     ready = data.ready or {}
     piles = data.piles or {}
     playing = data.playing == true
@@ -2216,7 +2352,7 @@ function onLoad(saved)
     for _, color in ipairs(COLORS) do placeDice(color) end
     -- Buttons, menus and visibility are not kept across a reload: reapply them.
     layoutPacks(true)
-    for _, color in ipairs(COLORS) do
+    for _, color in ipairs(PLAY) do
       for _, id in ipairs(draft.picks[color]) do
         local card = getObjectFromGUID(id)
         if card then

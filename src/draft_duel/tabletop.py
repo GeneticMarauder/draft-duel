@@ -21,7 +21,7 @@ from __future__ import annotations
 import random
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageMath
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from draft_duel import zones
 from draft_duel.seats import DUEL, Table
@@ -36,16 +36,16 @@ MAT_D, MAT_MID = 16.0, 9.5                 # depth and centre from the middle li
 FRAME = 0.35                               # light wood around each mat
 
 RGB = tuple[int, int, int]
-MAT_COLORS: dict[str, tuple[RGB, RGB]] = {   # centre, edge
-    "White": ((70, 58, 52), (20, 17, 16)),
-    "Red": ((44, 50, 70), (13, 15, 22)),
-    "Green": ((40, 58, 48), (12, 18, 15)),
-    "Blue": ((56, 48, 66), (17, 14, 20)),
+# One flat cloth colour per mat. Seen in TTS (2026-10-30): any gradient across these dark mats showed
+# rings, and tinted ones, because TTS stores the texture at 5-6 bits a channel; dithering it away took
+# grain heavy enough to look grainy.
+MAT_COLORS: dict[str, RGB] = {
+    "White": (50, 42, 38),
+    "Red": (32, 36, 51),
+    "Green": (29, 42, 35),
+    "Blue": (40, 34, 48),
 }
 GOLD = (176, 138, 70)
-GRAIN_FINE = 14.0                          # per-pixel dither on the mats, brightness levels peak to peak
-GRAIN_COARSE = 12.0                        # and a softer one, GRAIN_COARSE_PX wide, that survives mipmaps
-GRAIN_COARSE_PX = 4
 
 
 def _px(units: float) -> int:
@@ -65,28 +65,6 @@ def _wood(size: tuple[int, int], rng: random.Random, dark: int, light: int) -> I
     return grain.convert("RGB")
 
 
-def _radial(size: tuple[int, int], center: RGB, edge: RGB, rng: random.Random) -> Image.Image:
-    """Blend from ``center`` out to ``edge``, worked out in floats and dithered with a faint grain.
-
-    The mats span only ~50 brightness levels over thousands of pixels. TTS shrinks the texture
-    (mipmaps) and then stores it at 5-6 bits a channel, which leaves the dark mats ~8 steps: rings
-    unless the noise outlasts the shrinking. Seen in TTS: a 6-level per-pixel grain still showed rings.
-    """
-    mask = Image.radial_gradient("L").convert("F").resize(size, Image.BICUBIC)
-    fine = Image.frombytes("L", size, rng.randbytes(size[0] * size[1])).convert("F")
-    small = (max(1, size[0] // GRAIN_COARSE_PX), max(1, size[1] // GRAIN_COARSE_PX))
-    coarse = Image.frombytes("L", small, rng.randbytes(small[0] * small[1])).convert("F").resize(size, Image.BICUBIC)
-    bands = [
-        ImageMath.lambda_eval(
-            lambda a: a["c"] + (a["e"] - a["c"]) * a["m"] / 255
-            + ((a["f"] - 127.5) * GRAIN_FINE + (a["k"] - 127.5) * GRAIN_COARSE) / 255,
-            c=c, e=e, m=mask, f=fine, k=coarse,
-        ).convert("L")
-        for c, e in zip(center, edge)
-    ]
-    return Image.merge("RGB", bands)
-
-
 def render_panel(color: str, panel_w: float = PANEL_W, mat_w: float = zones.MAT_W) -> Image.Image:
     """One player's mat with its frame, gold trim and zone strip; the owner's edge at the bottom.
 
@@ -98,8 +76,7 @@ def render_panel(color: str, panel_w: float = PANEL_W, mat_w: float = zones.MAT_
     d = ImageDraw.Draw(panel)
     f = _px(FRAME)
     d.rectangle((0, 0, pw - 1, ph - 1), outline=(60, 60, 60), width=3)
-    mat = _radial((pw - 2 * f, ph - 2 * f), *MAT_COLORS[color], rng)
-    panel.paste(mat, (f, f))
+    panel.paste(MAT_COLORS[color], (f, f, pw - f, ph - f))
     d.rectangle((f - 2, f - 2, pw - f + 1, ph - f + 1), outline=(40, 40, 40), width=3)
 
     inset = f + _px(0.7)

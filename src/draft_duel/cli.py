@@ -3,8 +3,9 @@
 Steps: each cube's list (CubeCobra, or MTGO's Vintage Cube page) -> Scryfall data
 and images -> deck sheets in ``sheets/`` -> save JSON in ``dist/`` (and in the
 Tabletop Simulator Saves folder if it exists). Players pick the cube in game.
-Two saves share the sheets: "Draft Duel" (1v1) and "Draft Duel 4P" (the
-four-player queue draft, with its own table image and narrower playmats).
+Three saves share the sheets: "Draft Duel" (1v1), "Draft Duel 4P" (the
+four-player queue draft, with its own table image and narrower playmats) and
+"Draft Duel 8P" (an eight-player booster draft on the 4P table, CPUs filling the pod).
 With ``--push`` the sheets are committed and pushed so the save's image URLs resolve.
 """
 
@@ -24,7 +25,7 @@ from draft_duel import playmats, props, tabletop, zones
 from draft_duel import sheets as sh
 from draft_duel.cubes import CUBES, DEFAULT_CUBES, load_cube, resolve
 from draft_duel.models import Card, Cube, Sheet, Token
-from draft_duel.seats import DUEL, FOUR
+from draft_duel.seats import DUEL, EIGHT, FOUR
 from draft_duel.sources import (
     CARD_SWAPS,
     MAGIC_CARD_BACK,
@@ -233,7 +234,9 @@ def main(argv: list[str] | None = None) -> None:
     else:
         print(f"Table props skipped: subscribe to the MTG EDH table (Workshop {props.WORKSHOP_ID}) and load it once.")
     DIST_DIR.mkdir(exist_ok=True)
-    for table, mats, table_url in ((DUEL, r.mats, r.table_url), (FOUR, r.mats_4p, r.table_4p_url)):
+    # The 8P pod sits at the 4P table: same table image and playmats.
+    for table, mats, table_url in ((DUEL, r.mats, r.table_url), (FOUR, r.mats_4p, r.table_4p_url),
+                                   (EIGHT, r.mats_4p, r.table_4p_url)):
         save = build_save(cubes, sheets, back_url, basics, tokens, makers, mats, r.zones_url, table_url,
                           table_props, table)
         out = DIST_DIR / f"{table.name}.json"

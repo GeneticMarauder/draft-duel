@@ -23,6 +23,7 @@ class Card:
     back: Face | None = None
     cmc: float = 0
     is_land: bool = False
+    colors: str = ""   # color identity in WUBRG order ("" = colorless); CPU drafters read it
 
 
 @dataclass(frozen=True)

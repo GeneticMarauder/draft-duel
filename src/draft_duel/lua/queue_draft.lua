@@ -1,4 +1,4 @@
--- QueueDraft: pure rules engine for the four-player queue draft.
+-- QueueDraft: pure rules engine for the four-player queue draft and the eight-player booster draft.
 -- No Tabletop Simulator API in here, so it can be unit tested outside the game.
 --
 -- Every player opens a pack of PACK_SIZE (16) cards, takes PICKS_PER_TURN (2)
@@ -15,6 +15,15 @@
 -- next round early; the new pack goes to the back of their queue).
 -- 3 rounds x 16 cards = 48 picks each.
 --
+-- The eight-player booster draft runs the same engine with 15-card packs, one
+-- pick per turn and syncRounds: nobody opens their next pack until every seat
+-- has finished the round, as at a real draft table. A 15-card pack doesn't go
+-- round eight seats evenly (the opener sees it twice, so does everyone but the
+-- seat before them), but every seat still takes exactly 15 cards a round: each
+-- of the eight packs passes everyone at least once and the extra visits share
+-- out one per seat. 3 x 15 = 45 picks each. `cpus` lists seats the status line
+-- sums up in one entry instead of naming each.
+--
 -- The engine returns "actions" for the table adapter to perform:
 --   {type="deal",  to=color, count=n, pack=id}   open a pack: deal n cards (addToPack(card, id))
 --   {type="pick",  color=color, card=id, slot=n, turnOver=bool}
@@ -29,7 +38,9 @@ QueueDraft.PICKS_PER_TURN = 2
 QueueDraft.ROUNDS = 3
 
 -- opts.colors: seats in passing order (each passes left to the next);
--- opts.rounds / packSize / picksPerTurn override the defaults (tests).
+-- opts.rounds / packSize / picksPerTurn override the defaults;
+-- opts.syncRounds: open the next round's packs only when every seat is done;
+-- opts.cpus: seats to sum up as "CPUs" in the status line.
 function QueueDraft.new(opts)
   local self = setmetatable({}, QueueDraft)
   self.kind = "queue"
@@ -38,11 +49,15 @@ function QueueDraft.new(opts)
   self.rounds = opts.rounds or QueueDraft.ROUNDS
   self.packSize = opts.packSize or QueueDraft.PACK_SIZE
   self.picksPerTurn = opts.picksPerTurn or QueueDraft.PICKS_PER_TURN
+  self.syncRounds = opts.syncRounds == true
+  self.cpus = {}
+  for i, c in ipairs(opts.cpus or {}) do self.cpus[i] = c end
   local turnsPerPack = self.packSize / self.picksPerTurn
-  if turnsPerPack % #self.colors ~= 0 then
-    error("QueueDraft: a pack's turns must share out evenly between the seats")
+  if turnsPerPack ~= math.floor(turnsPerPack) then
+    error("QueueDraft: a pack must hold a whole number of turns")
   end
-  -- Each player's turns per round: every pack visits them turnsPerPack / #colors times.
+  -- Each player's turns per round: pack k visits the seats k, k+1, ... in turn for
+  -- turnsPerPack turns, so over all the packs every seat gets exactly turnsPerPack.
   self.turnsPerRound = turnsPerPack
   self.picksPerPlayer = self.rounds * self.packSize
   self.started = false
@@ -158,6 +173,43 @@ function QueueDraft:_totalPicks()
   return n
 end
 
+-- True once every seat has taken all its turns of the round.
+function QueueDraft:_roundDone(round)
+  for _, c in ipairs(self.colors) do
+    if self.opened[c] ~= round or self.turns[c][round] < self.turnsPerRound then return false end
+  end
+  return true
+end
+
+-- The pod for the players who sat down: `size` drafters in passing order, the
+-- humans (in the order given) spread evenly round it and CPU seats ("CPU 1", ...)
+-- in the gaps. Two humans in eight sit opposite (seats 1 and 5, three CPUs
+-- between them each way); four alternate with CPUs. Returns order, cpus.
+function QueueDraft.pod(humans, size)
+  local at = {}
+  for i, c in ipairs(humans) do at[math.floor((i - 1) * size / #humans) + 1] = c end
+  local order, cpus = {}, {}
+  for k = 1, size do
+    if at[k] then
+      table.insert(order, at[k])
+    else
+      local name = "CPU " .. (#cpus + 1)
+      table.insert(cpus, name)
+      table.insert(order, name)
+    end
+  end
+  return order, cpus
+end
+
+-- Seats that are not CPUs (the ones players can sit at).
+function QueueDraft:humanSeats()
+  local out = {}
+  for _, c in ipairs(self.colors) do
+    if indexOf(self.cpus, c) == nil then table.insert(out, c) end
+  end
+  return out
+end
+
 -- Returns actions on success, or nil plus a message explaining the refusal.
 function QueueDraft:pick(color, id)
   if not self.started then return nil, "The draft has not started yet." end
@@ -190,7 +242,11 @@ function QueueDraft:pick(color, id)
   end
   local round = self.opened[color]
   if round < self.rounds and self.turns[color][round] >= self.turnsPerRound then
-    self:_open(color, actions)
+    if not self.syncRounds then
+      self:_open(color, actions)
+    elseif self:_roundDone(round) then
+      for _, c in ipairs(self.colors) do self:_open(c, actions) end
+    end
   end
   if self:_totalPicks() >= #self.colors * self.picksPerPlayer then
     self.finished = true
@@ -201,21 +257,34 @@ end
 
 -- Human-readable one-line status.
 function QueueDraft:status()
+  local seats = self:humanSeats()
   if not self.started then
-    local n = #self.colors
-    return "Waiting to start. Sit at " .. table.concat(self.colors, ", ", 1, n - 1) .. " or " .. self.colors[n]
+    local n = #seats
+    return "Waiting to start. Sit at " .. table.concat(seats, ", ", 1, n - 1) .. " or " .. seats[n]
       .. ", then press Start Draft."
   end
   local parts = {}
   local lowest = self.rounds
   for _, c in ipairs(self.colors) do
+    if not self.finished and self.opened[c] < lowest then lowest = self.opened[c] end
+  end
+  for _, c in ipairs(seats) do
     local waiting = #self.queues[c]
     local text = c .. " " .. #self.picks[c] .. "/" .. self.picksPerPlayer
     if not self.finished then
       text = text .. " (" .. waiting .. (waiting == 1 and " pack)" or " packs)")
-      if self.opened[c] < lowest then lowest = self.opened[c] end
     end
     table.insert(parts, text)
+  end
+  if #self.cpus > 0 then
+    local low, high = nil, nil
+    for _, c in ipairs(self.cpus) do
+      local n = #self.picks[c]
+      if low == nil or n < low then low = n end
+      if high == nil or n > high then high = n end
+    end
+    local range = low == high and tostring(low) or (low .. "-" .. high)
+    table.insert(parts, #self.cpus .. " CPUs " .. range .. "/" .. self.picksPerPlayer)
   end
   if self.finished then return "Draft complete!   " .. table.concat(parts, "   ") end
   return "Round " .. lowest .. "/" .. self.rounds .. "   " .. table.concat(parts, "   ")
@@ -230,6 +299,8 @@ function QueueDraft:serialize()
     rounds = self.rounds,
     packSize = self.packSize,
     picksPerTurn = self.picksPerTurn,
+    syncRounds = self.syncRounds,
+    cpus = self.cpus,
     started = self.started,
     finished = self.finished,
     nextId = self.nextId,
@@ -244,6 +315,7 @@ end
 function QueueDraft.restore(t)
   local self = QueueDraft.new({
     colors = t.colors, rounds = t.rounds, packSize = t.packSize, picksPerTurn = t.picksPerTurn,
+    syncRounds = t.syncRounds, cpus = t.cpus,
   })
   self.started = t.started
   self.finished = t.finished
