@@ -326,21 +326,8 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
                                           cube.name, first_index=start, x=-6 if table is DUEL else 0)
         start = end
     cube_list = [{"key": c.key, "name": c.name, "count": len(c.cards)} for c in cubes]
-    names = ", ".join(c.name for c in cubes)
     lands = basic_land_objects(basics, fronts[len(all_cards):], sheets, back_url)
     token_data = {"tokens": token_objects(tokens or [], sheets, back_url), "makers": makers or {}}
-    note = (f"Draft Duel: a 1v1 pick-from-5 cube draft. Cubes: {names}. Choose one with the Cube button, "
-            "sit at White and Red, then press Start Draft.")
-    if table.pod:
-        note = (f"{table.name}: an {len(table.pod)}-player booster draft for 1 to {len(table.seats)} players. "
-                f"Cubes: {names}. Each player opens a {table.pack_size}-card pack, takes 1 and passes it (left, "
-                f"right, left; 3 packs, {3 * table.pack_size} picks). CPU drafters fill the pod; an empty seat "
-                f"sits out. Choose a cube with the Cube button, sit at {', '.join(table.colors)}, then press "
-                "Start Draft.")
-    elif len(table.seats) > 2:
-        note = (f"Draft Duel 4P: a four-player queue draft. Cubes: {names}. Each player opens a 16-card pack, "
-                "takes 2 and passes it into the next player's queue (3 packs each, 48 picks). Choose a cube with "
-                "the Cube button, sit at White, Red, Green and Blue, then press Start Draft.")
     zone_layout = {**zones.layout_for(table.mat_w), "url": zones_url} if zones_url else None
     return {
         "SaveName": table.name,
@@ -355,7 +342,7 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
         "Table": "Table_Custom" if table_url else "Table_RPG",
         **({"TableURL": table_url} if table_url else {}),
         "Sky": "Sky_Museum",
-        "Note": note,
+        "Note": "",  # no on-screen notes panel: the status bar and buttons say what to do
         "Rules": "",
         "TabStates": {},
         "Hands": {"Enable": True, "DisableUnused": False, "Hiding": 0},

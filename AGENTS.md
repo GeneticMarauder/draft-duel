@@ -103,7 +103,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
 - `sheets.py` — 10x7 JPEG deck sheets (69 cards each; last slot is TTS's hidden-card slot),
   409x570 per card so sheets stay ≤4096 px; content-hashed filenames to defeat TTS's URL cache.
 - `tts_save.py` — save JSON: `Table_Custom` with our table image (`Table_RPG` without one), hand zones (fixed GUIDs), the first cube's deck on the table
-  (`c00001`; DFC backs as card state 2 on sheets ≥ 51), Global Lua + XML UI. `build_save(cubes, …)`:
+  (`c00001`; DFC backs as card state 2 on sheets ≥ 51), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
   cards take the front sheets cube by cube, then basics; card GUIDs are offset per cube so they never
   collide; each deck's `CustomDeck` lists only its own sheets. Every cube's deck is also embedded in the
   script as a JSON string (`CUBE_DECKS[key]`, plus the `CUBES_JSON` list) — strings, so loading the save

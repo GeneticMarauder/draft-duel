@@ -352,7 +352,7 @@ def test_save_offers_every_cube_with_the_first_on_the_table() -> None:
     lsv_sheets = {s.sheet_id for s in fronts[:70]}
     assert {int(k) for k in table_deck["CustomDeck"]} == lsv_sheets, "a deck only loads its own sheets"
     assert 'id="cubePick_White_2"' in save["XmlUI"] and 'id="cubeButton_Red"' in save["XmlUI"]
-    assert "LSV Cube, MTGO Vintage Cube" in save["Note"]
+    assert save["Note"] == "", "no notes panel over the table"
 
 
 def test_a_single_cube_save_has_no_picker() -> None:
@@ -552,7 +552,7 @@ def test_four_player_save_seats_four_and_runs_the_queue_draft() -> None:
     mats = [{"name": "Volcano", "url": "https://h/v38.jpg", "thumb": "https://h/vt.jpg"}]
     save = build_save([Cube("lsv", "LSV Cube", cards), Cube("vintage", "Vintage", cards)], sheets,
                       "https://h/back.jpg", mats=mats, zones_url="https://h/z.jpg", table=FOUR)
-    assert save["SaveName"] == "Draft Duel 4P" and "queue draft" in save["Note"]
+    assert save["SaveName"] == "Draft Duel 4P" and save["Note"] == ""
 
     hands = [o for o in save["ObjectStates"] if o["Name"] == "HandTrigger"]
     assert [h["FogColor"] for h in hands] == ["White", "Red", "Green", "Blue"]
@@ -595,7 +595,7 @@ def test_eight_player_save_seats_four_humans_in_a_pod_of_eight() -> None:
     sheets = {s.sheet_id: Sheet(s.sheet_id, "s.jpg", "https://h/s.jpg") for s in fronts}
     save = build_save([Cube("lsv", "LSV Cube", cards)], sheets, "https://h/back.jpg",
                       zones_url="https://h/z.jpg", table=EIGHT)
-    assert save["SaveName"] == "Draft Duel 8P" and "8-player booster draft" in save["Note"]
+    assert save["SaveName"] == "Draft Duel 8P" and save["Note"] == ""
     assert [h["FogColor"] for h in save["ObjectStates"] if h["Name"] == "HandTrigger"] == list(FOUR.colors)
     lua = save["LuaScript"]
     seats_line = next(x for x in lua.splitlines() if x.startswith("SEATS_JSON = "))
