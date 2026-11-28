@@ -2219,3 +2219,14 @@ def test_game_test_bot_after_next_game_and_in_the_eight_player_set_save() -> Non
     report = _report(g)
     assert report[0] == "Game test (game 2): every seat PASS, 0 Lua errors", report
     assert all("deck 42 = library 35 + hand 7" in line for line in report[1:]), report
+
+
+def test_classic_booster_is_a_rare_three_uncommons_and_eleven_commons() -> None:
+    lua = make_lua()
+    infos, pools = _set_infos(lua, commons=60, uncommons=40, rares=30, mythics=0, lands=0)
+    rng = itertools.count()
+    for _ in range(200):
+        pack = [i - 1 for i in _lua_list(lua.globals().Booster.open(pools, lambda m: next(rng) % m + 1, "classic"))]
+        rarities = [infos[i]["rarity"] for i in pack]
+        assert rarities == ["rare"] + ["uncommon"] * 3 + ["common"] * 11, rarities
+        assert len(set(pack)) == 15 and not any(infos[i].get("land") for i in pack), "no basics, no repeats"

@@ -13,6 +13,10 @@
 -- No card appears twice in one pack; a rarity the set lacks is filled from the
 -- rest of the set, so a pack always has SIZE cards (sets smaller than that excepted).
 -- The pack lists the rare first and the land last, like opening one.
+--
+-- A "classic" pack (sets from before play boosters, such as Beta) is 15 cards:
+-- 1 rare (or mythic, as above), 3 uncommons and 11 commons; no land slot, so
+-- the set's basics never come in it.
 
 Booster = {}
 
@@ -59,8 +63,10 @@ local function draw(pool, taken, rng)
   return i
 end
 
--- The card indices of one pack, rare first, land last.
-function Booster.open(pools, rng)
+Booster.CLASSIC_SIZE = 15
+
+-- The card indices of one pack (kind "play", the default, or "classic"), rare first, land last.
+function Booster.open(pools, rng, kind)
   local taken, pack = {}, {}
   local function add(pool)
     local i = draw(pool, taken, rng) or draw(pools.all, taken, rng)
@@ -69,6 +75,11 @@ function Booster.open(pools, rng)
   local rare = pools.rare
   if #pools.mythic > 0 and (#rare == 0 or rng(Booster.MYTHIC_CHANCE) == 1) then rare = pools.mythic end
   add(rare)
+  if kind == "classic" then
+    for _ = 1, 3 do add(pools.uncommon) end
+    for _ = 1, 11 do add(pools.common) end
+    return pack
+  end
   for _ = 1, 2 do
     local rarity = weighted(Booster.WILDCARD, rng)
     add(#pools[rarity] > 0 and pools[rarity] or pools.common)

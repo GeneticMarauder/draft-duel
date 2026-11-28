@@ -424,7 +424,7 @@ end
 -- copies spawned from the set's deck data (see § cubes, setCards).
 local function dealTo(color, count, packId)
   local set = boosterSet() and setCards() or nil
-  local opened = set and Booster.open(set.pools, math.random) or nil
+  local opened = set and Booster.open(set.pools, math.random, boosterSet().kind) or nil
   for i = 1, count do
     local at = isCpuSeat(color) and stashPosition(color, i) or seatPoint(color, 0, PACK_ROW_Z, L.tableY + 2 + i * 0.2)
     local rotation = { x = 0, y = isCpuSeat(color) and 0 or seatYaw(color), z = 180 }
@@ -2095,7 +2095,7 @@ end
 -- What the Start Draft broadcast drafts: "the LSV Cube" / "Star Trek play boosters".
 function draftLabel()
   local e = cubeEntry(cubeKey)
-  if e and e.booster then return e.name .. " play boosters" end
+  if e and e.booster then return e.name .. ((e.kind or "play") == "play" and " play boosters" or " boosters") end
   return "the " .. (e and e.name or "cube")
 end
 
@@ -2192,7 +2192,8 @@ function switchCube(key, color)
       updateUI()
       local chosen = cubeEntry(key)
       if chosen and chosen.booster then
-        broadcastToAll(color .. " chose " .. chosen.name .. ": a booster draft of its play boosters.", { 0.6, 0.85, 1 })
+        broadcastToAll(color .. " chose " .. chosen.name .. ": a booster draft of its "
+          .. ((chosen.kind or "play") == "play" and "play boosters." or (chosen.pack .. "-card boosters.")), { 0.6, 0.85, 1 })
       else
         broadcastToAll(color .. " chose the " .. (cubeName(key) or key) .. " (" .. deck.getQuantity() .. " cards).",
           { 0.6, 0.85, 1 })

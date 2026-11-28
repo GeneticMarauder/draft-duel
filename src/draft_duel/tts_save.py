@@ -18,9 +18,9 @@ from draft_duel.tokens import token_faces
 
 SAVE_NAME = DUEL.name
 FRONT_SHEET_BASE = 1
-TOKEN_SHEET_BASE = 101
-BACK_SHEET_BASE = 151
-BOOSTER_SIZE = 14  # a play booster's playable cards (booster.lua builds them)
+TOKEN_SHEET_BASE = 301  # card fronts take 1..300 (cubes, basics, sets)
+BACK_SHEET_BASE = 401
+BOOSTER_SIZES = {"play": 14, "classic": 15}  # cards per pack by kind (booster.lua builds them)
 CUBE_GUID = "c00001"
 HAND_GUIDS = {"White": "a00001", "Red": "a00002", "Green": "a00003", "Blue": "a00004"}
 
@@ -226,7 +226,10 @@ def cube_pickers(cubes: Sequence[dict[str, Any]], colors: Sequence[str] = DUEL.c
     title = "Choose the cube or set" if any(c.get("booster") for c in cubes) else "Choose the cube"
 
     def label(cube: dict[str, Any]) -> str:
-        return f'{cube["name"]}  (set: play boosters)' if cube.get("booster") else f'{cube["name"]}  ({cube["count"]} cards)'
+        if cube.get("booster"):
+            kind = "play boosters" if cube.get("kind", "play") == "play" else f'{cube.get("pack", 15)}-card boosters'
+            return f'{cube["name"]}  (set: {kind})'
+        return f'{cube["name"]}  ({cube["count"]} cards)'
 
     panels = []
     for color in colors:
@@ -323,7 +326,7 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
     seating (``seats.DUEL``, ``seats.FOUR`` for the four-player queue draft, or ``seats.EIGHT`` for the
     eight-player booster draft with CPU drafters); ``mats``
     and ``table_url`` must be drawn for it. ``sets`` (``Cube`` with ``booster``, the eight-player save
-    only) are offered after the cubes; their cards take the front sheets after the basics, so the saves
+    only) are offered after the cubes, with their pack kind and size (``BOOSTER_SIZES``); their cards take the front sheets after the basics, so the saves
     without sets keep the same slots.
     """
     if not cubes:
@@ -348,8 +351,8 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
                                        first_index=start, x=-6 if table is DUEL else 0, booster=True)
         start = end
     cube_list = [{"key": c.key, "name": c.name, "count": len(c.cards)} for c in cubes]
-    cube_list += [{"key": s.key, "name": s.name, "count": len(s.cards), "booster": True, "pack": BOOSTER_SIZE}
-                  for s in sets]
+    cube_list += [{"key": s.key, "name": s.name, "count": len(s.cards), "booster": True, "kind": s.pack,
+                   "pack": BOOSTER_SIZES[s.pack]} for s in sets]
     lands = basic_land_objects(basics, fronts[len(all_cards):len(all_cards) + len(basics)], sheets, back_url)
     token_data = {"tokens": token_objects(tokens or [], sheets, back_url), "makers": makers or {}}
     zone_layout = {**zones.layout_for(table.mat_w), "url": zones_url} if zones_url else None

@@ -26,20 +26,24 @@ class Card:
     colors: str = ""   # color identity in WUBRG order ("" = colorless); CPU drafters read it
     rarity: str = ""   # Scryfall rarity (common, uncommon, rare, mythic); set boosters are built from it
     basic: bool = False  # a basic land
+    token_ids: tuple[str, ...] = ()  # Scryfall ids of the tokens it makes (its "all_parts" tokens)
 
 
 @dataclass(frozen=True)
 class Cube:
     """A cube players can draft: ``key`` identifies it in the save, ``name`` is shown in game.
 
-    ``booster`` marks a Magic set drafted from play boosters: ``cards`` holds one copy of each card
+    ``booster`` marks a Magic set drafted from boosters: ``cards`` holds one copy of each card
     (and the set's basic lands), and the script opens packs of copies by rarity (``booster.lua``).
+    ``pack`` is the booster kind: "play" (14 cards, today's sets) or "classic" (15: 1 rare, 3 uncommons,
+    11 commons; sets from before play boosters, such as Beta).
     """
 
     key: str
     name: str
     cards: list[Card]
     booster: bool = False
+    pack: str = "play"
 
 
 @dataclass(frozen=True)

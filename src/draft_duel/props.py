@@ -38,7 +38,7 @@ PROP_GUIDS: dict[str, list[str]] = {
     "black holes": ["30f2bd", "0a09ad", "cf6ca1", "95e9ee"],
     "extra cards": ["d40d7e", "946716", "a87f74"],   # emblems deck, extra-cards deck, dungeon bag
 }
-PROP_SHEET_BASE = 201      # after the card (1+), token (101+) and back (151+) sheets
+PROP_SHEET_BASE = 501      # after the card (1+), token (301+) and back (401+) sheets
 OLD_SCRYFALL = "https://c1.scryfall.com/file/scryfall-cards/"
 SCRYFALL = "https://cards.scryfall.io/"
 

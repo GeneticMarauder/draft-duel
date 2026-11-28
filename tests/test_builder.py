@@ -724,7 +724,8 @@ def test_eight_player_save_offers_sets_after_cubes_without_moving_cube_slots() -
     script = eight["LuaScript"]
     cubes = json.loads(re.search(r"^CUBES_JSON = \[==\[(.*)\]==\]$", script, re.MULTILINE).group(1))
     assert cubes == [{"key": "lsv", "name": "LSV Cube", "count": 30},
-                     {"key": "set-trk", "name": "Star Trek", "count": 3, "booster": True, "pack": 14}]
+                     {"key": "set-trk", "name": "Star Trek", "count": 3, "booster": True, "kind": "play",
+                      "pack": 14}]
     assert "set-trk" not in duel["LuaScript"], "sets are for the eight-player save only"
     decks = dict(re.findall(r'\["([\w-]+)"\] = \[=*\[(.*?)\]=*\]', script.split("CUBE_DECKS = ", 1)[1].split("\n", 1)[0]))
     set_deck = json.loads(decks["set-trk"])
@@ -739,3 +740,72 @@ def test_eight_player_save_offers_sets_after_cubes_without_moving_cube_slots() -
     assert "Choose the cube or set" in eight["XmlUI"] and "Star Trek  (set: play boosters)" in eight["XmlUI"]
     guids = [c["GUID"] for c in set_deck["ContainedObjects"] + table_decks[0]["ContainedObjects"]]
     assert len(guids) == len(set(guids))
+
+
+def test_beta_and_older_sets_open_classic_boosters_and_sets_combine_on_the_command_line(monkeypatch) -> None:
+    from draft_duel import cli
+    from draft_duel.sets import DEFAULT_SETS, pack_kind
+
+    assert pack_kind({"released_at": "1993-10-04"}) == "classic"
+    assert pack_kind({"released_at": "2023-11-17"}) == "classic"
+    assert pack_kind({"released_at": "2024-02-09"}) == pack_kind({"released_at": "2026-11-13"}) == "play"
+    assert DEFAULT_SETS == ("latest:3", "leb")
+
+    class Client:
+        def get(self, url: str):
+            code = url.rsplit("/", 1)[1]
+            return type("R", (), {"raise_for_status": lambda self: None,
+                                  "json": lambda self: {"code": code, "name": code.upper()}})()
+
+    latest = [{"code": "trk"}, {"code": "fra"}, {"code": "hob"}]
+    monkeypatch.setattr(cli, "latest_sets", lambda client, n: latest[:n])
+    assert [s["code"] for s in cli.pick_sets(Client(), "latest:3,leb")] == ["trk", "fra", "hob", "leb"]
+    assert [s["code"] for s in cli.pick_sets(Client(), "leb, trk ,latest:2")] == ["leb", "trk", "fra"]
+    assert cli.pick_sets(Client(), "none") == []
+
+
+def test_classic_sets_are_labelled_by_pack_size_in_the_picker() -> None:
+    from draft_duel.tts_save import cube_pickers
+
+    xml = cube_pickers([{"key": "lsv", "name": "LSV Cube", "count": 516},
+                        {"key": "set-leb", "name": "Limited Edition Beta", "count": 292, "booster": True,
+                         "kind": "classic", "pack": 15},
+                        {"key": "set-trk", "name": "Star Trek", "count": 311, "booster": True, "kind": "play",
+                         "pack": 14}], ["White"])
+    assert "Limited Edition Beta  (set: 15-card boosters)" in xml and "Star Trek  (set: play boosters)" in xml
+
+
+def _token(id_: str, name: str, power: str | None = None, colors: tuple[str, ...] = (), text: str = "") -> dict:
+    data = {"id": id_, "name": name, "type_line": f"Token Creature — {name}" if power else f"Token Artifact — {name}",
+            "oracle_text": text, "colors": list(colors),
+            "image_uris": {"large": f"https://x/large/front/t/k/{id_}.jpg"}}
+    if power:
+        data["power"], data["toughness"] = power, power
+    return data
+
+
+def test_cards_without_a_tokens_csv_row_get_scryfall_tokens() -> None:
+    from draft_duel.models import Token
+    from draft_duel.tokens import link_scryfall_tokens, token_label
+
+    assert token_label(_token("a", "Bat", "1", ("B",))) == "Bat 1/1 Black"
+    assert token_label(_token("b", "Construct", "4")) == "Construct 4/4 colorless"
+    assert token_label(_token("c", "Treasure")) == "Treasure"
+    assert token_label(_token("d", "Knight", "2", ("R", "W"))) == "Knight 2/2 White/Red"
+
+    card = card_from_scryfall({**NORMAL, "id": "spock", "name": "Spock", "all_parts": [
+        {"component": "combo_piece", "id": "spock"},
+        {"component": "token", "id": "tribble"}, {"component": "token", "id": "treasure"}]})
+    assert card.token_ids == ("tribble", "treasure")
+    curated_card = Card("bolt", Face("Bolt", "", "u/b"), token_ids=("treasure",))
+    plain = Card("elf", Face("Elf", "", "u/e"))
+    catalog = [Token("Treasure", "Token Artifact — Treasure", "https://csv/treasure.jpg", makers=("Someone",)),
+               Token("Goblin 1/1 Red", "Token Creature — Goblin", "https://csv/goblin.jpg", makers=("Bolt",))]
+    found = {"tribble": _token("tribble", "Tribble", "1", ("G",)), "treasure": _token("treasure", "Treasure")}
+    used, makers, gained = link_scryfall_tokens([card, curated_card, plain], found, [catalog[1]],
+                                                {"bolt": ["Goblin 1/1 Red"]}, catalog)
+    assert gained == 1
+    assert makers == {"bolt": ["Goblin 1/1 Red"], "spock": ["Tribble 1/1 Green", "Treasure"]}, "curated rows win"
+    assert [t.label for t in used] == ["Goblin 1/1 Red", "Tribble 1/1 Green", "Treasure"]
+    assert used[2].front_url == "https://csv/treasure.jpg", "a label already in tokens.csv reuses that row"
+    assert used[1].front_url == "https://x/large/front/t/k/tribble.jpg" and used[1].text.startswith("Token Creature")

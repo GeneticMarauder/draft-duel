@@ -29,7 +29,7 @@ from draft_duel import sheets as sh
 from draft_duel.cubes import CUBES, DEFAULT_CUBES, load_cube, resolve
 from draft_duel.models import Card, Cube, Sheet, Token
 from draft_duel.seats import DUEL, EIGHT, FOUR
-from draft_duel.sets import latest_sets, load_set
+from draft_duel.sets import DEFAULT_SETS, latest_sets, load_set
 from draft_duel.sources import (
     CARD_SWAPS,
     MAGIC_CARD_BACK,
@@ -40,7 +40,7 @@ from draft_duel.sources import (
 )
 
 BASIC_NAMES = ["Plains", "Island", "Swamp", "Mountain", "Forest"]
-from draft_duel.tokens import load_tokens, match_makers, token_faces
+from draft_duel.tokens import fetch_token_objects, link_scryfall_tokens, load_tokens, match_makers, token_faces
 from draft_duel.tts_save import (
     BACK_SHEET_BASE,
     FRONT_SHEET_BASE,
@@ -172,17 +172,20 @@ def unpublished_sheets(branch: str, sheets_dir: Path = SHEETS_DIR) -> list[str]:
 
 
 def pick_sets(client: httpx.Client, spec: str) -> list[dict[str, Any]]:
-    """Scryfall set objects for ``--sets``: ``latest:<n>``, set codes separated by commas, or ``none``."""
+    """Scryfall set objects for ``--sets``: comma-separated ``latest:<n>`` (the newest n expansions)
+    and set codes, in that order without repeats, or ``none``."""
     spec = spec.strip().lower()
     if spec in ("", "none"):
         return []
-    if spec.startswith("latest:"):
-        return latest_sets(client, int(spec.removeprefix("latest:")))
-    infos = []
-    for code in (c.strip() for c in spec.split(",") if c.strip()):
-        resp = client.get(f"https://api.scryfall.com/sets/{code}")
-        resp.raise_for_status()
-        infos.append(resp.json())
+    infos: list[dict[str, Any]] = []
+    for item in (c.strip() for c in spec.split(",") if c.strip()):
+        if item.startswith("latest:"):
+            found = latest_sets(client, int(item.removeprefix("latest:")))
+        else:
+            resp = client.get(f"https://api.scryfall.com/sets/{item}")
+            resp.raise_for_status()
+            found = [resp.json()]
+        infos += [i for i in found if i["code"] not in {x["code"] for x in infos}]
     return infos
 
 
@@ -192,9 +195,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--cubes", default=",".join(DEFAULT_CUBES),
                         help=f"comma-separated cubes, the first is on the table at load: {', '.join(CUBES)} "
                              f"or cubecobra:<id> (default: {','.join(DEFAULT_CUBES)})")
-    parser.add_argument("--sets", default="latest:3",
-                        help="Magic sets the 8P save drafts from play boosters: latest:<n> (the newest n "
-                             "expansions on Scryfall), comma-separated set codes, or none (default: latest:3)")
+    parser.add_argument("--sets", default=",".join(DEFAULT_SETS),
+                        help="Magic sets the 8P save drafts from boosters, comma-separated: latest:<n> (the newest "
+                             f"n expansions on Scryfall) and set codes, or none (default: {','.join(DEFAULT_SETS)})")
     parser.add_argument("--branch", default="main", help="branch the sheets are served from")
     parser.add_argument("--push", action="store_true", help="commit and push the sheets after building")
     args = parser.parse_args(argv)
@@ -231,8 +234,16 @@ def main(argv: list[str] | None = None) -> None:
         # Sets after the basics: the saves without sets keep the same sheet slots (tts_save.build_save).
         everything = cards + basics + [c for s in drafted_sets for c in s.cards]
         # Set cards make tokens too (their Create menus need a tokens.csv row, like cube cards).
-        tokens, makers, missing = match_makers(load_tokens(), cards + [c for s in drafted_sets for c in s.cards])
-        print(f"Tokens: {len(tokens)} made by {len(makers)} cube and set cards")
+        catalog = load_tokens()
+        all_cards = cards + [c for s in drafted_sets for c in s.cards]
+        tokens, makers, missing = match_makers(catalog, all_cards)
+        curated = len(makers)
+        # Cards with no tokens.csv row get the tokens Scryfall lists for them.
+        wanted = [t for c in all_cards if c.scryfall_id not in makers for t in c.token_ids]
+        tokens, makers, gained = link_scryfall_tokens(all_cards, fetch_token_objects(client, wanted), tokens,
+                                                      makers, catalog)
+        print(f"Tokens: {len(tokens)} made by {len(makers)} cube and set cards "
+              f"({curated} from tokens.csv, {gained} from Scryfall)")
         if missing:
             print(f"  in no cube (check data/tokens.csv): {', '.join(missing)}")
         table_props = props.load_props(props.workshop_file())

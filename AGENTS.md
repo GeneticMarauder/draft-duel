@@ -93,12 +93,15 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   (first Color | Card table = current list; the page also has the changelist and the previous list)
   and looks names up on Scryfall. `resolve` also accepts `cubecobra:<id>`. The first cube in `--cubes`
   is on the table at load; basics come from the first cube that lists them, else by name.
-- `sets.py` — Magic sets for the 8P save (`--sets`, default `latest:3`; also set codes or `none`):
+- `sets.py` — Magic sets for the 8P save (`--sets`, default `DEFAULT_SETS` = `latest:3,leb`: the newest three
+  expansions and Limited Edition Beta; any mix of `latest:<n>` and set codes, or `none`):
   `latest_sets` / `pick_latest` take Scryfall's newest released paper `expansion`s (not commander, masters or
   Mystery Booster sets); `booster_pool` is a set's main run, every print numbered below its first basic land
   (Scryfall's `booster` flag is false on recent sets; showcase / borderless / extended-art prints are numbered
   after the basics), plus one print of each basic; `load_set` makes it a `Cube` with `booster=True`
-  (`key` `set-<code>`). Cards carry `rarity` and `basic`.
+  (`key` `set-<code>`) and `pack_kind`: "play" (14 cards) for sets from `PLAY_BOOSTERS_FROM` (2024-02-09) on,
+  else "classic" (15: Beta's 1 rare, 3 uncommons, 11 commons). Cards carry `rarity`, `basic` and `token_ids`
+  (Scryfall `all_parts` tokens).
 - `sources.py` — (`Card.colors`: Scryfall color identity as WUBRG letters, written to GMNotes `colors` for
   the CPU drafters) CubeCobra mainboard ids → Scryfall `/cards/collection` → `Card`s; `fetch_cards_by_name`
   batches names and falls back to `/cards/named?exact=` (the collection endpoint misses some split cards
@@ -110,7 +113,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   "large" images at full size, 672x936 per card (4032x3744, so sheets stay ≤4096 px; the old 10x7 at
   409x570 looked soft in game); content-hashed filenames to defeat TTS's URL cache.
 - `tts_save.py` — save JSON: `Table_Custom` with our table image (`Table_RPG` without one), hand zones (fixed GUIDs), the first cube's deck on the table
-  (`c00001`; DFC backs as card state 2 on sheets ≥ 151), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
+  (`c00001`; DFC backs as card state 2 on sheets ≥ 401; card fronts 1..300), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
   cards take the front sheets cube by cube, then basics; card GUIDs are offset per cube so they never
   collide; each deck's `CustomDeck` lists only its own sheets. Every cube's deck is also embedded in the
   script as a JSON string (`CUBE_DECKS[key]`, plus the `CUBES_JSON` list) — strings, so loading the save
@@ -126,8 +129,10 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   card names separated by `;`, DFCs as "Front // Back"). `match_makers` links them to the cards of
   every cube by name → card id (one card can have a different id per cube's printing); the build prints
   maker names in no cube. Cards that make tokens but have no row (common in the Vintage Cube) simply
-  get no Create menu. Token images are downloaded
-  through our client like card images and rendered on their own sheets (`TOKEN_SHEET_BASE` 101+:
+  used to get no Create menu; now a card with no row gets the tokens Scryfall lists for it
+  (`link_scryfall_tokens`: `fetch_token_objects` by `Card.token_ids`, labelled like the CSV by `token_label` —
+  "Bat 1/1 Black" — and a label already in the CSV reuses that row; curated rows always win). Token images are downloaded
+  through our client like card images and rendered on their own sheets (`TOKEN_SHEET_BASE` 301+:
   fronts, then backs of double-faced tokens).
 - `playmats.py` — `THEMES`: twelve playmats drawn procedurally with Pillow (seeded, so identical pixels
   and hashed names every build; no copyrighted art). `MAT_SIZE` 2048x744 matches the 44x16 in-game mat.
@@ -160,7 +165,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   build (none if absent; `KeyError` if the mod dropped one), locks them, and `merge` re-GUIDs any
   collision. Their card and token images were on Scryfall (the retired c1 host, or cards.scryfall.io,
   which refuses TTS): `card_faces` / `token_images` list them on the current host, the build downloads
-  them, renders cards onto `props??` sheets (`PROP_SHEET_BASE` 201+, their Scryfall URLs moved to the large size, card states such as Night included)
+  them, renders cards onto `props??` sheets (`PROP_SHEET_BASE` 501+, their Scryfall URLs moved to the large size, card states such as Night included)
   and the custom-token art into `proptoken??` PNGs (PNG: a token's shape is its transparency), and
   `rehost` / `rehost_tokens` repoint the objects. Left out: importers / web-fetching tools and EDH-only
   counters. Our scripts only act on cards, so the props never interfere.
@@ -198,9 +203,10 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   weighted random (`weight`): on-color 3, colorless 2, off-color but still within two colors 1, off-color 0;
   nothing scoring → any card.
 - `booster.lua` — `Booster`, pure: a play booster from a set's cards (`pools` by rarity from GMNotes; `open`:
-  1 rare or mythic (1 in 8), 2 wildcards of any rarity, 3 uncommons, 7 commons, 1 basic or common land (common
+  kind "play": 1 rare or mythic (1 in 8), 2 wildcards of any rarity, 3 uncommons, 7 commons, 1 basic or common land (common
   lands only there: Star Trek's 11 common planets made packs of lands); no
-  card twice; a missing rarity is filled from the rest of the set; rare first, land last).
+  card twice; a missing rarity is filled from the rest of the set; rare first, land last). Kind "classic": 1 rare,
+  3 uncommons, 11 commons, no basics (`CUBES_JSON` entries carry `kind` and `pack`).
 - `table.lua` — TTS adapter. Seats come from `SEATS_JSON` (default: the 1v1 table): `COLORS` (passing
   order), `SEAT_X`, `SEAT_SIDE`, `PLAYERS`; every placement goes through owner-relative helpers (`ownerU`,
   `worldX`, `seatPoint`) and `seatAt(p)` (whose part of the table a point is in, replacing the old z-sign
