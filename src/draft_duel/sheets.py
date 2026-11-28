@@ -1,4 +1,4 @@
-"""Render card images into Tabletop Simulator deck sheets (10 x 7 grids)."""
+"""Render card images into Tabletop Simulator deck sheets (6 x 4 grids of full-size cards)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from pathlib import Path
 
 from PIL import Image
 
-CARD_W, CARD_H = 409, 570  # 10 x 7 grid stays under 4096px, which every GPU can load
-COLS, ROWS = 10, 7
+# Scryfall's large card size, unscaled. 6 x 4 of them is 4032 x 3744: still under 4096 px, which every
+# GPU can load. (10 x 7 at 409 x 570 fitted three times as many cards per sheet, but looked soft.)
+CARD_W, CARD_H = 672, 936
+COLS, ROWS = 6, 4
 PER_SHEET = COLS * ROWS - 1  # TTS reserves the last slot for the hidden-card image
 JPEG_QUALITY = 87
 

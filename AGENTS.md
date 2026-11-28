@@ -100,10 +100,11 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   downloads cached in `.cache/images/`. `CARD_SWAPS` replaces cube cards by name with cards we play
   instead (Cogwork Librarian → Booster Tutor); the build prints each swap. Always sends `USER_AGENT`: Scryfall returns 400 for
   generic/library user agents, **including the one TTS itself sends**.
-- `sheets.py` — 10x7 JPEG deck sheets (69 cards each; last slot is TTS's hidden-card slot),
-  409x570 per card so sheets stay ≤4096 px; content-hashed filenames to defeat TTS's URL cache.
+- `sheets.py` — 6x4 JPEG deck sheets (23 cards each; last slot is TTS's hidden-card slot) of Scryfall's
+  "large" images at full size, 672x936 per card (4032x3744, so sheets stay ≤4096 px; the old 10x7 at
+  409x570 looked soft in game); content-hashed filenames to defeat TTS's URL cache.
 - `tts_save.py` — save JSON: `Table_Custom` with our table image (`Table_RPG` without one), hand zones (fixed GUIDs), the first cube's deck on the table
-  (`c00001`; DFC backs as card state 2 on sheets ≥ 51), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
+  (`c00001`; DFC backs as card state 2 on sheets ≥ 151), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
   cards take the front sheets cube by cube, then basics; card GUIDs are offset per cube so they never
   collide; each deck's `CustomDeck` lists only its own sheets. Every cube's deck is also embedded in the
   script as a JSON string (`CUBE_DECKS[key]`, plus the `CUBES_JSON` list) — strings, so loading the save
@@ -118,7 +119,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   every cube by name → card id (one card can have a different id per cube's printing); the build prints
   maker names in no cube. Cards that make tokens but have no row (common in the Vintage Cube) simply
   get no Create menu. Token images are downloaded
-  through our client like card images and rendered on their own sheets (`TOKEN_SHEET_BASE` 41+:
+  through our client like card images and rendered on their own sheets (`TOKEN_SHEET_BASE` 101+:
   fronts, then backs of double-faced tokens).
 - `playmats.py` — `THEMES`: twelve playmats drawn procedurally with Pillow (seeded, so identical pixels
   and hashed names every build; no copyrighted art). `MAT_SIZE` 2048x744 matches the 44x16 in-game mat.
@@ -151,7 +152,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   build (none if absent; `KeyError` if the mod dropped one), locks them, and `merge` re-GUIDs any
   collision. Their card and token images were on Scryfall (the retired c1 host, or cards.scryfall.io,
   which refuses TTS): `card_faces` / `token_images` list them on the current host, the build downloads
-  them, renders cards onto `props??` sheets (`PROP_SHEET_BASE` 71+, card states such as Night included)
+  them, renders cards onto `props??` sheets (`PROP_SHEET_BASE` 201+, their Scryfall URLs moved to the large size, card states such as Night included)
   and the custom-token art into `proptoken??` PNGs (PNG: a token's shape is its transparency), and
   `rehost` / `rehost_tokens` repoint the objects. Left out: importers / web-fetching tools and EDH-only
   counters. Our scripts only act on cards, so the props never interfere.

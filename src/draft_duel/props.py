@@ -38,7 +38,7 @@ PROP_GUIDS: dict[str, list[str]] = {
     "black holes": ["30f2bd", "0a09ad", "cf6ca1", "95e9ee"],
     "extra cards": ["d40d7e", "946716", "a87f74"],   # emblems deck, extra-cards deck, dungeon bag
 }
-PROP_SHEET_BASE = 71       # after the card (1+), token (41+) and back (51+) sheets
+PROP_SHEET_BASE = 201      # after the card (1+), token (101+) and back (151+) sheets
 OLD_SCRYFALL = "https://c1.scryfall.com/file/scryfall-cards/"
 SCRYFALL = "https://cards.scryfall.io/"
 
@@ -144,9 +144,12 @@ def rehost_tokens(props: list[dict[str, Any]], hosted: dict[str, str]) -> list[d
 
 
 def current_url(url: str) -> str:
-    """A Scryfall image URL on Scryfall's current host (the retired c1 host maps one to one)."""
+    """A Scryfall image URL on Scryfall's current host (the retired c1 host maps one to one),
+    in the "large" size our sheets use instead of "normal" (same path otherwise)."""
     if url.startswith(OLD_SCRYFALL):
         url = SCRYFALL + url[len(OLD_SCRYFALL):]
+    if url.startswith(SCRYFALL + "normal/"):
+        url = SCRYFALL + "large/" + url[len(SCRYFALL + "normal/"):]
     return url
 
 

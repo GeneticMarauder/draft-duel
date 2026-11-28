@@ -18,8 +18,8 @@ from draft_duel.tokens import token_faces
 
 SAVE_NAME = DUEL.name
 FRONT_SHEET_BASE = 1
-TOKEN_SHEET_BASE = 41
-BACK_SHEET_BASE = 51
+TOKEN_SHEET_BASE = 101
+BACK_SHEET_BASE = 151
 CUBE_GUID = "c00001"
 HAND_GUIDS = {"White": "a00001", "Red": "a00002", "Green": "a00003", "Blue": "a00004"}
 

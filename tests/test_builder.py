@@ -18,13 +18,13 @@ from draft_duel.tts_save import (
 )
 
 NORMAL = {"id": "n1", "name": "Lightning Bolt", "type_line": "Instant", "mana_cost": "{R}",
-          "oracle_text": "Deal 3.", "image_uris": {"normal": "https://x/normal/front/a/b/n1.jpg"}}
+          "oracle_text": "Deal 3.", "image_uris": {"large": "https://x/large/front/a/b/n1.jpg"}}
 DFC = {"id": "d1", "name": "Delver // Aberration", "card_faces": [
     {"name": "Delver", "type_line": "Creature", "mana_cost": "{U}", "oracle_text": "Flip.",
-     "power": "1", "toughness": "1", "image_uris": {"normal": "https://x/normal/front/c/d/d1.jpg"}},
+     "power": "1", "toughness": "1", "image_uris": {"large": "https://x/large/front/c/d/d1.jpg"}},
     {"name": "Aberration", "type_line": "Creature", "mana_cost": "", "oracle_text": "Flying",
-     "power": "3", "toughness": "2", "image_uris": {"normal": "https://x/normal/back/c/d/d1.jpg"}}]}
-SPLIT = {"id": "s1", "name": "Fire // Ice", "image_uris": {"normal": "https://x/normal/front/e/f/s1.jpg"},
+     "power": "3", "toughness": "2", "image_uris": {"large": "https://x/large/back/c/d/d1.jpg"}}]}
+SPLIT = {"id": "s1", "name": "Fire // Ice", "image_uris": {"large": "https://x/large/front/e/f/s1.jpg"},
          "card_faces": [{"name": "Fire", "type_line": "Instant", "mana_cost": "{1}{R}", "oracle_text": "2 dmg."},
                         {"name": "Ice", "type_line": "Instant", "mana_cost": "{1}{U}", "oracle_text": "Tap."}]}
 
@@ -60,8 +60,8 @@ def _cards(n: int, dfc_every: int = 0) -> list[Card]:
 
 def test_slots_fill_sheets_in_order() -> None:
     fronts, backs = assign_slots(_cards(200, dfc_every=10))
-    assert fronts[0].card_id == 100 and fronts[68].card_id == 168
-    assert fronts[69].card_id == 200  # sheet 2 starts after 69 cards
+    assert fronts[0].card_id == 100 and fronts[22].card_id == 122
+    assert fronts[23].card_id == 200  # sheet 2 starts after 23 cards
     assert backs[0] is not None and backs[0].sheet_id == BACK_SHEET_BASE
     assert backs[1] is None
     assert len({f.card_id for f in fronts}) == 200
@@ -71,7 +71,7 @@ def test_render_sheet_size(tmp_path: Path) -> None:
     img_path = tmp_path / "c.jpg"
     Image.new("RGB", (488, 680), "red").save(img_path)
     sheet = sh.render_sheet([img_path] * 3)
-    assert sheet.size == (sh.CARD_W * 10, sh.CARD_H * 7)
+    assert sheet.size == (sh.CARD_W * 6, sh.CARD_H * 4) == (4032, 3744)
     assert max(sheet.size) <= 4096
 
 
@@ -478,7 +478,7 @@ def test_prop_cards_move_from_dead_scryfall_hosts_onto_our_sheets() -> None:
              "CustomDeck": {"2": {"FaceURL": "https://steamusercontent-a.akamaihd.net/ugc/1/", "BackURL": "b"}}}
 
     faces = props.card_faces([deck, bag, steam])
-    assert faces == ["https://cards.scryfall.io/normal/front/5/8/aaa.jpg",
+    assert faces == ["https://cards.scryfall.io/large/front/5/8/aaa.jpg",
                      "https://cards.scryfall.io/large/back/2/c/bbb.jpg?1"], "deduplicated, current host, Steam untouched"
     base = props.PROP_SHEET_BASE
     entry = {base: {"FaceURL": "https://h/props01.jpg", "BackURL": "https://h/back.jpg", "NumWidth": 10, "NumHeight": 7}}

@@ -38,7 +38,7 @@ Get the size, the host and the URL right once, and images just work.
 | Draw generated art deterministically (seeded). | Same pixels → same hash → no re-upload, no cache churn. |
 | UI images are save-level `CustomUIAssets` referenced by name. | XML UI can't take arbitrary URLs everywhere. |
 
-In this repo: `sheets.py` (card sheets, 409 x 570 per card), `playmats.py`
+In this repo: `sheets.py` (card sheets, 672 x 936 per card, 6 x 4 to a sheet), `playmats.py`
 (2048 x 744 mats matching the 44 x 16 in-game tile, seeded themes, user pictures
 from `playmats/`), `tts_save.ui_assets` (`matthumb<i>`), all pushed by
 `uv run draft-duel --push`.

@@ -18,6 +18,9 @@ from draft_duel.models import Card, Face
 USER_AGENT = "draft-duel/0.2 (+https://github.com/GeneticMarauder/draft-duel)"
 SCRYFALL_BATCH = 75
 SCRYFALL_DELAY_S = 0.12
+# Scryfall's "large" card images (672 x 936), the sharpest JPEGs it serves; the sheets keep them
+# at full size (sheets.py).
+IMAGE_SIZE = "large"
 # The standard Magic card back (Scryfall card_back_id 0aeebaf5-...), large size.
 MAGIC_CARD_BACK = "https://backs.scryfall.io/large/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg"
 # Cards we play in place of ones on the CubeCobra list: cube card name -> replacement name.
@@ -67,12 +70,12 @@ def card_from_scryfall(data: dict[str, Any]) -> Card:
     if faces and "image_uris" not in data:
         front, back = faces[0], faces[1]
         return Card(
-            front=Face(front["name"], _face_text(front), front["image_uris"]["normal"]),
-            back=Face(back["name"], _face_text(back), back["image_uris"]["normal"]),
+            front=Face(front["name"], _face_text(front), front["image_uris"][IMAGE_SIZE]),
+            back=Face(back["name"], _face_text(back), back["image_uris"][IMAGE_SIZE]),
             **common,
         )
     text = "\n\n".join(f"{f['name']}\n{_face_text(f)}" for f in faces) if faces else _face_text(data)
-    return Card(front=Face(data["name"], text, data["image_uris"]["normal"]), **common)
+    return Card(front=Face(data["name"], text, data["image_uris"][IMAGE_SIZE]), **common)
 
 
 def fetch_cards(client: httpx.Client, ids: list[str]) -> list[Card]:
@@ -151,8 +154,9 @@ def swap_cards(cards: list[Card], swaps: dict[str, Card]) -> tuple[list[Card], l
 
 def download_image(client: httpx.Client, url: str, cache_dir: Path) -> Path:
     """Download a card image once; later builds reuse the cached file."""
-    # Front and back faces share an id, so keep the "front/b/d/" path parts in the name.
-    name = "_".join(url.split("?")[0].rstrip("/").split("/")[-4:])
+    # Front and back faces share an id, so keep the "large/front/b/d/" path parts in the name
+    # (the size too: a "normal" and a "large" image of one card are different files).
+    name = "_".join(url.split("?")[0].rstrip("/").split("/")[-5:])
     path = cache_dir / name
     if path.exists() and path.stat().st_size > 0:
         return path
