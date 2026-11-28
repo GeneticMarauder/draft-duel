@@ -66,8 +66,13 @@ one line, what you saw, where it matters, and the date if you know it.
 - Lua errors are not written to `Player.log`; they only show in the host's chat. The host's
   `TS_AutoSave*.json` (every ~5 min, with a thumbnail of the host's view) holds the script state and
   every transform, which is enough to inspect a game in progress without touching it.
-- That day `draft-duel-live exec` got no answer at all from the hosted multiplayer game (port 39999
-  was listening).
+- `draft-duel-live exec`: a `return` value never comes back (TTS v14.2.2, 2026-11-28); `print` does.
+  Report test results with `print` (in game chat: keep hidden information out of it).
+- 8P set drafts (2026-11-28, singleplayer): `spawnObjectData` copies of cards from a set deck's embedded
+  JSON (GUIDs dropped) come back as objects at once, take their images from the sheets, lock and flip
+  like dealt cube cards; Start Draft with Star Trek dealt every pack in well under a second.
+- Computer-use clicks on the XML UI right after TTS gains focus can miss (Start Draft, the Cube button);
+  the same click a little later works. Not a bug in the mod.
 
 ## Scripting lifecycle
 

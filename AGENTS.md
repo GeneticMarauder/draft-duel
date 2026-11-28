@@ -312,7 +312,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   size, and `dealTo` opens each with `Booster.open` and spawns copies of the set's cards
   (`spawnObjectData` of `copyCardData`, GUIDs dropped) from `CUBE_DECKS[key]`, decoded once (`setCards`), so
   the set's deck on the table stays whole and commons repeat across packs. 8 x 3 x 14 = 42 picks each.
-  (Not yet seen in TTS: spawning pack copies from deck data.)
+  (Seen in TTS 2026-11-28: a Star Trek draft from deal to Ready, packs of copies with images.)
   (Not yet seen in TTS: `spawnObjectJSON` of a full cube deck.)
 - `ui.xml` — status bar (hidden once the game starts), Start Draft button, Reset view, Next game,
   per-seat playmat and cube buttons (pickers are generated). No "your pick" prompt: the pack laid out
