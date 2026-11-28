@@ -31,6 +31,7 @@ def make_lua(with_table: bool = False, table: Table = DUEL) -> LuaRuntime:
     lua.execute((LUA_DIR / "draft_core.lua").read_text(encoding="utf-8"))
     lua.execute((LUA_DIR / "queue_draft.lua").read_text(encoding="utf-8"))
     lua.execute((LUA_DIR / "bot_drafter.lua").read_text(encoding="utf-8"))
+    lua.execute((LUA_DIR / "booster.lua").read_text(encoding="utf-8"))
     if with_table:
         lua.execute(MOCK.read_text(encoding="utf-8"))
         g = lua.globals()
@@ -2008,3 +2009,108 @@ def test_cpu_takes_black_lotus_from_its_first_pack_and_passes_the_sol_ring_it_mu
     assert lotus not in g.Mock.objects, "CPU 3 took Black Lotus (a CPU's picks leave the game)"
     assert ring in g.Mock.objects and g.seatAt(g.Mock.objects[ring].pos) == "Green", \
         "it had to pass Sol Ring, so Green gets it"
+
+
+# ---------------------------------------------------------------- Magic sets: play boosters (8P)
+
+def _set_infos(lua: LuaRuntime, commons: int = 40, uncommons: int = 30, rares: int = 20, mythics: int = 6,
+               lands: int = 3):
+    """Booster.pools of a made-up set: rarities in blocks, then common lands, then five basics."""
+    infos = ([{"rarity": "common"}] * commons + [{"rarity": "uncommon"}] * uncommons
+             + [{"rarity": "rare"}] * rares + [{"rarity": "mythic"}] * mythics
+             + [{"rarity": "common", "land": True}] * lands + [{"rarity": "common", "land": True, "basic": True}] * 5)
+    return infos, lua.globals().Booster.pools(lua.table_from([lua.table_from(i) for i in infos]))
+
+
+def test_play_booster_has_a_rare_two_wildcards_three_uncommons_seven_commons_and_a_land() -> None:
+    import random
+
+    lua = make_lua()
+    infos, pools = _set_infos(lua)
+    rng = random.Random(7)
+    mythics = 0
+    for _ in range(800):
+        pack = [i - 1 for i in _lua_list(lua.globals().Booster.open(pools, lambda m: rng.randint(1, m)))]
+        assert len(pack) == 14 and len(set(pack)) == 14, "14 different cards"
+        rarities = [infos[i]["rarity"] for i in pack]
+        assert rarities[0] in ("rare", "mythic"), "the rare comes first"
+        mythics += rarities[0] == "mythic"
+        assert infos[pack[-1]].get("land"), "the land comes last"
+        assert rarities[3:6] == ["uncommon"] * 3 and rarities[6:13] == ["common"] * 7
+        assert not any(infos[i].get("land") for i in pack[:-1]), "basics and common lands only in the land slot"
+    assert 60 <= mythics <= 140, f"about 1 rare slot in 8 is a mythic ({mythics}/800)"
+
+
+def test_a_set_short_of_a_rarity_still_fills_every_pack() -> None:
+    lua = make_lua()
+    infos, pools = _set_infos(lua, commons=8, uncommons=1, rares=0, mythics=1, lands=0)  # 15 cards in all
+    pack = list(_lua_list(lua.globals().Booster.open(pools, lambda m: 1)))
+    assert len(pack) == 14 and len(set(pack)) == 14
+
+
+SET_CARDS = 120  # the made-up set below: 50 commons, 40 uncommons, 20 rares, 5 mythics, 5 basics
+
+
+def _set_deck_json() -> str:
+    cards = []
+    for i in range(SET_CARDS):
+        rarity = "common" if i < 50 else "uncommon" if i < 90 else "rare" if i < 110 else "mythic" if i < 115 else "common"
+        basic = i >= 115
+        cards.append({"GUID": f"e{i:05x}", "Name": "Card", "Nickname": f"Set card {i}",
+                      "GMNotes": json.dumps({"id": f"s{i}", "cmc": i % 6, "land": basic, "basic": basic,
+                                             "colors": "WUBRG"[i % 5], "rarity": rarity}),
+                      "States": {"2": {"GUID": f"f{i:05x}", "Name": "Card", "Nickname": "Back"}} if i == 3 else None})
+        if cards[-1]["States"] is None:
+            del cards[-1]["States"]
+    return json.dumps({"Name": "Deck", "Nickname": "Test Set", "ContainedObjects": cards})
+
+
+def test_eight_player_set_draft_opens_play_boosters_of_copies_and_reaches_the_game() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = lua.globals()
+    g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
+                              + [{"key": "set-tst", "name": "Test Set", "count": SET_CARDS, "booster": True, "pack": 14}])
+    g.CUBE_DECKS["set-tst"] = _set_deck_json()
+    g.Mock.setupFour(515)
+    for color in SEATS4:
+        g.Player[color].seated = color in ("White", "Blue")
+    g.onLoad("")
+    g.Mock.flush()
+    g.onCubePick(g.Player.Blue, None, "cubePick_Blue_3")
+    g.Mock.flush()
+    assert g.Mock.ui["cubeButton_White.text"] == "Set: Test Set"
+    assert any("Blue chose Test Set" in m for m in _lua_list(g.Mock.messages))
+    (set_deck,) = [o for o in g.Mock.objects.values() if o.kind == "Deck" and o.name == "Test Set"]
+    assert len(set_deck.cards) == SET_CARDS
+
+    g.onStartClicked(g.Player.White)
+    assert len(_cpu_cards(g)) == 6 * 14, "each CPU holds a 14-card pack (before they start picking)"
+    g.Mock.flush()
+    messages = list(_lua_list(g.Mock.messages))
+    assert any("Drafting Test Set play boosters" in m and "a pack of 14" in m for m in messages)
+    for color in ("White", "Blue"):
+        pack = _pack_cards(g, color)
+        assert len(pack) == 14, f"{color} opens a 14-card play booster"
+        notes = [json.loads(o.notes) for o in pack]
+        assert len({n["id"] for n in notes}) == 14, "no card twice in a pack"
+        assert notes[0]["rarity"] in ("rare", "mythic") and notes[-1]["land"]
+        assert all(o.guid not in (f"e{i:05x}" for i in range(SET_CARDS)) for o in pack), "copies get new GUIDs"
+    assert len(set_deck.cards) == SET_CARDS, "the set's deck stays whole: packs are copies"
+
+    for color in ("White", "Blue"):
+        g.onChat("!draftauto 99", g.Player[color])
+        g.Mock.flush()
+    assert g.Mock.ui["statusText"].startswith("Deck building")
+    for color in ("White", "Blue"):
+        mine = [o for o in _deck_cards(g) if g.seatAt(o.pos) == color]
+        assert len(mine) == 42, f"{color} drafted 3 x 14"
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    assert g.Mock.ui["statusPanel.active"] == "false"
+    assert _to_py(g.Mock.dealt) == {"White": 7, "Blue": 7}
+
+    saved = g.onSave()
+    assert json.loads(saved)["draft"]["packSize"] == 14 and json.loads(saved)["cubeKey"] == "set-tst"

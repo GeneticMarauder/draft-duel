@@ -273,8 +273,7 @@ function updateUI()
     text = "Sideboarding for game " .. gameNumber .. ": your deck is on your left, your sideboard on your right."
   end
   if playing then text = "Game on! " .. (firstPlayer or "?") .. " goes first. Good luck!" end
-  local cubeLabel = cubeName(cubeKey)
-  if cubeLabel and draft and not draft.started then text = text .. "   Cube: " .. cubeLabel end
+  if cubeName(cubeKey) and draft and not draft.started then text = text .. "   " .. cubeLabel(cubeKey) end
   UI.setValue("statusText", text)
   updateCubeButtons()
   -- Once the game starts the bar would only sit over the opponent's side;
@@ -416,14 +415,21 @@ function layoutPacks(force)
   for _, color in ipairs(DRAFT_ORDER) do layoutPack(color, force) end
 end
 
+-- Deals a pack: count cards from the cube, or (a Magic set) a play booster of
+-- copies spawned from the set's deck data (see § cubes, setCards).
 local function dealTo(color, count, packId)
+  local set = boosterSet() and setCards() or nil
+  local opened = set and Booster.open(set.pools, math.random) or nil
   for i = 1, count do
     local at = isCpuSeat(color) and stashPosition(color, i) or seatPoint(color, 0, PACK_ROW_Z, L.tableY + 2 + i * 0.2)
-    local card = cube.takeObject({
-      position = at,
-      rotation = { x = 0, y = isCpuSeat(color) and 0 or seatYaw(color), z = 180 },
-      smooth = false,
-    })
+    local rotation = { x = 0, y = isCpuSeat(color) and 0 or seatYaw(color), z = 180 }
+    local card
+    if set then
+      local data = opened[i] and set.cards[opened[i]]
+      if data then card = spawnObjectData({ data = copyCardData(data), position = at, rotation = rotation }) end
+    else
+      card = cube.takeObject({ position = at, rotation = rotation, smooth = false })
+    end
     if card then
       if isCpuSeat(color) then card.setInvisibleTo(ALL_COLORS) else card.setHiddenFrom(othersThan(color)) end
       draft:addToPack(card.getGUID(), packId)
@@ -2059,6 +2065,68 @@ function cubeName(key)
   return nil
 end
 
+-- The CUBES entry for key (nil if unknown). A Magic set's entry has booster = true and pack (its size).
+function cubeEntry(key)
+  for _, c in ipairs(CUBES) do
+    if c.key == key then return c end
+  end
+  return nil
+end
+
+-- The entry of the set on the table when it is drafted from play boosters, else nil.
+function boosterSet()
+  local e = cubeEntry(cubeKey)
+  if e and e.booster then return e end
+  return nil
+end
+
+-- "Cube: LSV Cube" / "Set: Star Trek", for the picker buttons and the status bar.
+function cubeLabel(key)
+  local e = cubeEntry(key)
+  if e and e.booster then return "Set: " .. e.name end
+  return "Cube: " .. (e and e.name or "?")
+end
+
+-- What the Start Draft broadcast drafts: "the LSV Cube" / "Star Trek play boosters".
+function draftLabel()
+  local e = cubeEntry(cubeKey)
+  if e and e.booster then return e.name .. " play boosters" end
+  return "the " .. (e and e.name or "cube")
+end
+
+-- A set's cards: its deck data (one copy of each card, decoded from CUBE_DECKS
+-- once per set) and Booster.pools of them. Packs are copies of these cards.
+local setCache = { key = nil }
+function setCards()
+  if setCache.key ~= cubeKey then
+    local deck = JSON.decode(CUBE_DECKS[cubeKey])
+    local infos = {}
+    for i, data in ipairs(deck.ContainedObjects) do
+      local ok, note = pcall(function() return JSON.decode(data.GMNotes) end)
+      infos[i] = (ok and type(note) == "table") and note or {}
+    end
+    setCache = { key = cubeKey, cards = deck.ContainedObjects, pools = Booster.pools(infos) }
+  end
+  return setCache
+end
+
+-- A copy of a card's save data without its GUIDs (TTS gives the copy new ones).
+function copyCardData(data)
+  local copy = {}
+  for k, v in pairs(data) do copy[k] = v end
+  copy.GUID = nil
+  if data.States then
+    copy.States = {}
+    for state, face in pairs(data.States) do
+      local f = {}
+      for k, v in pairs(face) do f[k] = v end
+      f.GUID = nil
+      copy.States[state] = f
+    end
+  end
+  return copy
+end
+
 local function showCubePicker(color, open)
   cubePickerOpen[color] = open
   UI.setAttribute("cubePicker_" .. color, "active", open and "true" or "false")
@@ -2069,7 +2137,7 @@ end
 function updateCubeButtons()
   local show = #CUBES > 1 and draft ~= nil and not draft.started
   for _, color in ipairs(COLORS) do
-    UI.setAttribute("cubeButton_" .. color, "text", "Cube: " .. (cubeName(cubeKey) or "?"))
+    UI.setAttribute("cubeButton_" .. color, "text", cubeLabel(cubeKey))
     UI.setAttribute("cubeButton_" .. color, "active", show and "true" or "false")
     if not show and cubePickerOpen[color] then showCubePicker(color, false) end
   end
@@ -2117,8 +2185,13 @@ function switchCube(key, color)
       deck.interactable = false
       computeLayout()
       updateUI()
-      broadcastToAll(color .. " chose the " .. (cubeName(key) or key) .. " (" .. deck.getQuantity() .. " cards).",
-        { 0.6, 0.85, 1 })
+      local chosen = cubeEntry(key)
+      if chosen and chosen.booster then
+        broadcastToAll(color .. " chose " .. chosen.name .. ": a booster draft of its play boosters.", { 0.6, 0.85, 1 })
+      else
+        broadcastToAll(color .. " chose the " .. (cubeName(key) or key) .. " (" .. deck.getQuantity() .. " cards).",
+          { 0.6, 0.85, 1 })
+      end
     end,
   })
 end
@@ -2221,7 +2294,8 @@ end
 -- The 1v1 save drafts pick-from-5 (DraftCore); more seats run the queue draft.
 function newDraft(first)
   if PLAYERS > 2 then
-    return QueueDraft.new({ colors = DRAFT_ORDER, packSize = DRAFT.pack, picksPerTurn = DRAFT.picks,
+    local set = boosterSet()
+    return QueueDraft.new({ colors = DRAFT_ORDER, packSize = set and set.pack or DRAFT.pack, picksPerTurn = DRAFT.picks,
                             syncRounds = DRAFT.sync, cpus = CPU_SEATS })
   end
   return DraftCore.new({ colors = COLORS, picksPerPlayer = 48, firstStarter = first })
@@ -2243,7 +2317,7 @@ function onStartClicked(player)
   computeLayout()
   local first = COLORS[math.random(1, #COLORS)]
   local needed = #DRAFT_ORDER * newDraft(first).picksPerPlayer
-  if PLAYERS > 2 and cube.getQuantity() < needed then
+  if PLAYERS > 2 and not boosterSet() and cube.getQuantity() < needed then
     broadcastToAll("The " .. (cubeName(cubeKey) or "cube") .. " has " .. cube.getQuantity() .. " cards; this draft deals "
       .. needed .. ". Choose a bigger cube.", { 1, 0.3, 0.3 })
     return
@@ -2275,17 +2349,17 @@ function onStartClicked(player)
   draft = newDraft(first)
   cube.shuffle()
   if #CPU_SEATS > 0 then
-    broadcastToAll("Drafting the " .. (cubeName(cubeKey) or "cube") .. " with " .. #DRAFT_ORDER .. " drafters ("
+    broadcastToAll("Drafting " .. draftLabel() .. " with " .. #DRAFT_ORDER .. " drafters ("
       .. #CPU_SEATS .. " CPUs between the players: " .. table.concat(DRAFT_ORDER, ", ") .. "). Everyone opens a pack of "
       .. draft.packSize .. " and takes " .. draft.picksPerTurn .. " card at a time; pass left for pack 1, right for "
       .. "pack 2, left for pack 3. The next pack opens when everyone has finished the last one.", { 0.6, 0.85, 1 })
   elseif PLAYERS > 2 then
-    broadcastToAll("Drafting the " .. (cubeName(cubeKey) or "cube") .. ". Everyone opens a pack of "
+    broadcastToAll("Drafting " .. draftLabel() .. ". Everyone opens a pack of "
       .. draft.packSize .. ": take " .. draft.picksPerTurn .. " cards, then it joins the next player's queue "
       .. "(left in rounds 1 and 3, right in round 2). Packs passed to you wait face-down beside yours.",
       { 0.6, 0.85, 1 })
   else
-    broadcastToAll("Drafting the " .. (cubeName(cubeKey) or "cube") .. ". " .. first
+    broadcastToAll("Drafting " .. draftLabel() .. ". " .. first
       .. " starts pack 1. Starting player alternates every pack.", { 0.6, 0.85, 1 })
   end
   for _, color in ipairs(COLORS) do frameCamera(color) end

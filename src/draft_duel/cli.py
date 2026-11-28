@@ -18,6 +18,9 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+import httpx
 
 from PIL import Image
 
@@ -26,6 +29,7 @@ from draft_duel import sheets as sh
 from draft_duel.cubes import CUBES, DEFAULT_CUBES, load_cube, resolve
 from draft_duel.models import Card, Cube, Sheet, Token
 from draft_duel.seats import DUEL, EIGHT, FOUR
+from draft_duel.sets import latest_sets, load_set
 from draft_duel.sources import (
     CARD_SWAPS,
     MAGIC_CARD_BACK,
@@ -167,12 +171,30 @@ def unpublished_sheets(branch: str, sheets_dir: Path = SHEETS_DIR) -> list[str]:
     return sorted(p.name for p in sheets_dir.iterdir() if p.is_file() and p.name not in names)
 
 
+def pick_sets(client: httpx.Client, spec: str) -> list[dict[str, Any]]:
+    """Scryfall set objects for ``--sets``: ``latest:<n>``, set codes separated by commas, or ``none``."""
+    spec = spec.strip().lower()
+    if spec in ("", "none"):
+        return []
+    if spec.startswith("latest:"):
+        return latest_sets(client, int(spec.removeprefix("latest:")))
+    infos = []
+    for code in (c.strip() for c in spec.split(",") if c.strip()):
+        resp = client.get(f"https://api.scryfall.com/sets/{code}")
+        resp.raise_for_status()
+        infos.append(resp.json())
+    return infos
+
+
 def main(argv: list[str] | None = None) -> None:
     """Build one save offering every selected cube."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cubes", default=",".join(DEFAULT_CUBES),
                         help=f"comma-separated cubes, the first is on the table at load: {', '.join(CUBES)} "
                              f"or cubecobra:<id> (default: {','.join(DEFAULT_CUBES)})")
+    parser.add_argument("--sets", default="latest:3",
+                        help="Magic sets the 8P save drafts from play boosters: latest:<n> (the newest n "
+                             "expansions on Scryfall), comma-separated set codes, or none (default: latest:3)")
     parser.add_argument("--branch", default="main", help="branch the sheets are served from")
     parser.add_argument("--push", action="store_true", help="commit and push the sheets after building")
     args = parser.parse_args(argv)
@@ -201,10 +223,16 @@ def main(argv: list[str] | None = None) -> None:
         if not basics:
             by_name = fetch_cards_by_name(client, BASIC_NAMES)
             basics = [by_name[n] for n in BASIC_NAMES]
+        set_infos = pick_sets(client, args.sets)
+        drafted_sets = [load_set(client, info) for info in set_infos]
+        for s in drafted_sets:
+            print(f"{s.name} (set, 8P only): {len(s.cards)} cards")
         cards = [c for cube in cubes for c in cube.cards]
-        everything = cards + basics
-        tokens, makers, missing = match_makers(load_tokens(), cards)
-        print(f"Tokens: {len(tokens)} made by {len(makers)} cube cards")
+        # Sets after the basics: the saves without sets keep the same sheet slots (tts_save.build_save).
+        everything = cards + basics + [c for s in drafted_sets for c in s.cards]
+        # Set cards make tokens too (their Create menus need a tokens.csv row, like cube cards).
+        tokens, makers, missing = match_makers(load_tokens(), cards + [c for s in drafted_sets for c in s.cards])
+        print(f"Tokens: {len(tokens)} made by {len(makers)} cube and set cards")
         if missing:
             print(f"  in no cube (check data/tokens.csv): {', '.join(missing)}")
         table_props = props.load_props(props.workshop_file())
@@ -222,7 +250,7 @@ def main(argv: list[str] | None = None) -> None:
     # Cubes' cards fill the front sheets in order, then the basics (see tts_save.build_save).
     r = render_all(everything, images, slug, args.branch, tokens, prop_faces, prop_tokens)
     sheets, back_url = r.sheets, r.back_url
-    dfc = sum(1 for c in cards if c.back)
+    dfc = sum(1 for c in everything if c.back)
     print(f"Rendered {len(sheets)} sheets ({dfc} double-faced cards) and {len(r.mats)} playmats.")
 
     if table_props:
@@ -238,7 +266,7 @@ def main(argv: list[str] | None = None) -> None:
     for table, mats, table_url in ((DUEL, r.mats, r.table_url), (FOUR, r.mats_4p, r.table_4p_url),
                                    (EIGHT, r.mats_4p, r.table_4p_url)):
         save = build_save(cubes, sheets, back_url, basics, tokens, makers, mats, r.zones_url, table_url,
-                          table_props, table)
+                          table_props, table, sets=drafted_sets if table is EIGHT else ())
         out = DIST_DIR / f"{table.name}.json"
         out.write_text(json.dumps(save, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"Wrote {out}")

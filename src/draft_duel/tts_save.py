@@ -20,6 +20,7 @@ SAVE_NAME = DUEL.name
 FRONT_SHEET_BASE = 1
 TOKEN_SHEET_BASE = 101
 BACK_SHEET_BASE = 151
+BOOSTER_SIZE = 14  # a play booster's playable cards (booster.lua builds them)
 CUBE_GUID = "c00001"
 HAND_GUIDS = {"White": "a00001", "Red": "a00002", "Green": "a00003", "Blue": "a00004"}
 
@@ -53,11 +54,15 @@ def deck_entry(sheet: Sheet, back_url: str) -> dict[str, Any]:
             "BackIsHidden": True, "UniqueBack": False, "Type": 0}
 
 
-def card_note(card: Card, basic: bool = False) -> str:
+def card_note(card: Card, basic: bool = False, booster: bool = False) -> str:
     """GMNotes payload the script reads: id, mana value, land and basic-land flags, and color identity
-    (WUBRG letters; the eight-player save's CPU drafters follow it)."""
-    return json.dumps({"id": card.scryfall_id, "cmc": card.cmc, "land": card.is_land, "basic": basic,
-                       "colors": card.colors})
+    (WUBRG letters; the eight-player save's CPU drafters follow it). A set's cards (``booster``) also
+    carry their rarity, and its basic lands are flagged basic: the script builds play boosters from them."""
+    note = {"id": card.scryfall_id, "cmc": card.cmc, "land": card.is_land, "basic": basic or (booster and card.basic),
+            "colors": card.colors}
+    if booster:
+        note["rarity"] = card.rarity
+    return json.dumps(note)
 
 
 def _card_object(guid: str, name: str, text: str, note: str, slot: SheetSlot,
@@ -80,15 +85,16 @@ def _card_object(guid: str, name: str, text: str, note: str, slot: SheetSlot,
 
 def build_cube_deck(cards: list[Card], fronts: Sequence[SheetSlot], backs: Sequence[SheetSlot | None],
                     sheets: dict[int, Sheet], back_url: str, name: str = "Cube",
-                    first_index: int = 0, x: float = -6) -> dict[str, Any]:
+                    first_index: int = 0, x: float = -6, booster: bool = False) -> dict[str, Any]:
     """The face-down cube deck; double-faced cards carry their back as state 2.
 
     ``first_index`` offsets the card GUIDs so several cubes in one save never share one;
-    ``x`` places it on the middle line (the four-player table keeps it in the very middle).
+    ``x`` places it on the middle line (the four-player table keeps it in the very middle);
+    ``booster``: a set's deck, whose GMNotes carry rarities (see :func:`card_note`).
     """
     contained = []
     for i, (card, front, back) in enumerate(zip(cards, fronts, backs, strict=True), first_index):
-        note = card_note(card)
+        note = card_note(card, booster=booster)
         obj = _card_object(f"{0xd00000 + i:06x}", card.front.name, card.front.text, note, front, sheets, back_url)
         if card.back is not None and back is not None:
             obj["States"] = {"2": _card_object(f"{0xe00000 + i:06x}", card.back.name, card.back.text,
@@ -206,6 +212,7 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
     return (header + (pkg / "draft_core.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "queue_draft.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "bot_drafter.lua").read_text(encoding="utf-8") + "\n"
+            + (pkg / "booster.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "table.lua").read_text(encoding="utf-8"))
 
 
@@ -216,18 +223,23 @@ def cube_pickers(cubes: Sequence[dict[str, Any]], colors: Sequence[str] = DUEL.c
     if len(cubes) < 2:
         return ""
     height = 100 + len(cubes) * 66
+    title = "Choose the cube or set" if any(c.get("booster") for c in cubes) else "Choose the cube"
+
+    def label(cube: dict[str, Any]) -> str:
+        return f'{cube["name"]}  (set: play boosters)' if cube.get("booster") else f'{cube["name"]}  ({cube["count"]} cards)'
+
     panels = []
     for color in colors:
         rows = "".join(
             f'<Button id="cubePick_{color}_{i}" onClick="onCubePick" preferredHeight="56" fontSize="20" '
-            f'textColor="#FFFFFF" colors="#283593|#3949AB|#1A237E|#555555">{cube["name"]}  ({cube["count"]} cards)</Button>'
+            f'textColor="#FFFFFF" colors="#283593|#3949AB|#1A237E|#555555">{label(cube)}</Button>'
             for i, cube in enumerate(cubes, 1))
         panels.append(
             f'<Panel id="cubePicker_{color}" visibility="{color}" active="false" rectAlignment="MiddleCenter" '
             f'width="560" height="{height}" color="#101018F2">'
             '<VerticalLayout padding="16 16 12 16" spacing="10" childForceExpandHeight="false">'
             '<HorizontalLayout preferredHeight="36" spacing="10" childForceExpandWidth="false">'
-            '<Text fontSize="22" color="#FFFFFF" alignment="MiddleLeft" flexibleWidth="1">Choose the cube</Text>'
+            '<Text fontSize="22" color="#FFFFFF" alignment="MiddleLeft" flexibleWidth="1">' + title + '</Text>'
             f'<Button id="cubeClose_{color}" preferredWidth="110" fontSize="16" onClick="onCubeButton" '
             'textColor="#FFFFFF" colors="#37474F|#455A64|#263238|#555555">Close</Button>'
             '</HorizontalLayout>' + rows + '</VerticalLayout></Panel>')
@@ -296,7 +308,8 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
                makers: dict[str, list[str]] | None = None,
                mats: list[dict[str, str]] | None = None,
                zones_url: str | None = None, table_url: str | None = None,
-               props: list[dict[str, Any]] | None = None, table: Table = DUEL) -> dict[str, Any]:
+               props: list[dict[str, Any]] | None = None, table: Table = DUEL,
+               sets: Sequence[Cube] = ()) -> dict[str, Any]:
     """The complete save: table, zones, cube deck, scripts and UI.
 
     The first cube is on the table when the save loads; every cube's deck is also
@@ -309,13 +322,16 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
     ``props`` are extra objects for the table's ends (see ``props.py``). ``table`` is the
     seating (``seats.DUEL``, ``seats.FOUR`` for the four-player queue draft, or ``seats.EIGHT`` for the
     eight-player booster draft with CPU drafters); ``mats``
-    and ``table_url`` must be drawn for it.
+    and ``table_url`` must be drawn for it. ``sets`` (``Cube`` with ``booster``, the eight-player save
+    only) are offered after the cubes; their cards take the front sheets after the basics, so the saves
+    without sets keep the same slots.
     """
     if not cubes:
         raise ValueError("a save needs at least one cube")
     basics = basics or []
     all_cards = [c for cube in cubes for c in cube.cards]
-    fronts, backs = assign_slots(all_cards + basics)
+    set_cards = [c for s in sets for c in s.cards]
+    fronts, backs = assign_slots(all_cards + basics + set_cards)
     if fronts and fronts[-1].sheet_id >= TOKEN_SHEET_BASE:
         raise ValueError("too many cards: front sheets would overlap the token sheets")
     decks: dict[str, dict[str, Any]] = {}
@@ -325,8 +341,16 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
         decks[cube.key] = build_cube_deck(cube.cards, fronts[start:end], backs[start:end], sheets, back_url,
                                           cube.name, first_index=start, x=-6 if table is DUEL else 0)
         start = end
+    start = len(all_cards) + len(basics)
+    for s in sets:
+        end = start + len(s.cards)
+        decks[s.key] = build_cube_deck(s.cards, fronts[start:end], backs[start:end], sheets, back_url, s.name,
+                                       first_index=start, x=-6 if table is DUEL else 0, booster=True)
+        start = end
     cube_list = [{"key": c.key, "name": c.name, "count": len(c.cards)} for c in cubes]
-    lands = basic_land_objects(basics, fronts[len(all_cards):], sheets, back_url)
+    cube_list += [{"key": s.key, "name": s.name, "count": len(s.cards), "booster": True, "pack": BOOSTER_SIZE}
+                  for s in sets]
+    lands = basic_land_objects(basics, fronts[len(all_cards):len(all_cards) + len(basics)], sheets, back_url)
     token_data = {"tokens": token_objects(tokens or [], sheets, back_url), "makers": makers or {}}
     zone_layout = {**zones.layout_for(table.mat_w), "url": zones_url} if zones_url else None
     return {

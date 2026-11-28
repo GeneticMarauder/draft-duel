@@ -24,15 +24,22 @@ class Card:
     cmc: float = 0
     is_land: bool = False
     colors: str = ""   # color identity in WUBRG order ("" = colorless); CPU drafters read it
+    rarity: str = ""   # Scryfall rarity (common, uncommon, rare, mythic); set boosters are built from it
+    basic: bool = False  # a basic land
 
 
 @dataclass(frozen=True)
 class Cube:
-    """A cube players can draft: ``key`` identifies it in the save, ``name`` is shown in game."""
+    """A cube players can draft: ``key`` identifies it in the save, ``name`` is shown in game.
+
+    ``booster`` marks a Magic set drafted from play boosters: ``cards`` holds one copy of each card
+    (and the set's basic lands), and the script opens packs of copies by rarity (``booster.lua``).
+    """
 
     key: str
     name: str
     cards: list[Card]
+    booster: bool = False
 
 
 @dataclass(frozen=True)

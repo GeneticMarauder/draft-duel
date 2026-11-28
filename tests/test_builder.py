@@ -653,3 +653,89 @@ def test_four_player_table_and_mats_render(tmp_path: Path) -> None:
         painted = img.convert("RGB").getpixel((x, y))
     plain = playmats.with_zones(Image.new("RGB", playmats.quad_size(FOUR.mat_w), (200, 0, 0)), FOUR.mat_w)
     assert painted == pytest.approx(plain.getpixel((x, y)), abs=12), "the zone board is painted where it lies"
+
+
+# ---------------------------------------------------------------- Magic sets (8P play boosters)
+
+def _print(number: str, name: str, rarity: str = "common", type_line: str = "Creature — Elf") -> dict:
+    return {"id": f"p{number}", "name": name, "set": "tst", "collector_number": number, "rarity": rarity,
+            "type_line": type_line, "image_uris": {"large": f"https://x/large/front/a/b/{number}.jpg"}}
+
+
+def test_latest_sets_are_the_newest_released_paper_expansions() -> None:
+    from datetime import date
+
+    from draft_duel.sets import pick_latest
+
+    sets = [
+        {"code": "old", "set_type": "expansion", "released_at": "2026-01-01"},
+        {"code": "mid", "set_type": "expansion", "released_at": "2026-06-01"},
+        {"code": "new", "set_type": "expansion", "released_at": "2026-11-13"},
+        {"code": "soon", "set_type": "expansion", "released_at": "2027-02-01"},  # not out yet
+        {"code": "cmd", "set_type": "commander", "released_at": "2026-11-20"},
+        {"code": "mb", "set_type": "draft_innovation", "released_at": "2026-10-19"},
+        {"code": "dig", "set_type": "expansion", "released_at": "2026-11-01", "digital": True},
+        {"code": "ancient", "set_type": "expansion", "released_at": "2020-01-01"},
+    ]
+    assert [s["code"] for s in pick_latest(sets, 3, date(2026, 11, 28))] == ["new", "mid", "old"]
+
+
+def test_booster_pool_is_the_main_run_below_the_first_basic_land() -> None:
+    from draft_duel.sets import booster_pool
+
+    prints = [_print("1", "Elf", "common"), _print("2", "Dragon", "mythic"), _print("3", "Hall", "common", "Land"),
+              _print("4", "Plains", "common", "Basic Land — Plains"),
+              _print("5", "Island", "common", "Basic Land — Island"),
+              _print("6", "Plains", "common", "Basic Land — Plains"),  # a second art: one Plains is enough
+              _print("7", "Dragon", "mythic"),  # the borderless variant after the basics
+              _print("2a", "Dragon", "mythic"), _print("★1", "Elf")]
+    main, basics = booster_pool(list(reversed(prints)))
+    assert [p["collector_number"] for p in main] == ["1", "2", "3"]
+    assert [(p["name"], p["collector_number"]) for p in basics] == [("Plains", "4"), ("Island", "5")]
+
+
+def test_set_cards_carry_rarity_and_basic_flags() -> None:
+    card = card_from_scryfall(_print("9", "Forest", "common", "Basic Land — Forest"))
+    assert card.rarity == "common" and card.basic and card.is_land
+    assert card.front.image_url.endswith("/large/front/a/b/9.jpg")
+
+
+def test_eight_player_save_offers_sets_after_cubes_without_moving_cube_slots() -> None:
+    import json
+    import re
+
+    from draft_duel.seats import DUEL, EIGHT
+
+    lsv = _cards(30)
+    basics = [Card(f"b{i}", Face(n, "", f"u/basic/{i}"), is_land=True) for i, n in enumerate(["Plains", "Island"])]
+    trk = [Card("t1", Face("Spock", "", "u/t1"), rarity="mythic", colors="U"),
+           Card("t2", Face("Tribble", "", "u/t2"), rarity="common", colors="G"),
+           Card("t3", Face("Plains", "", "u/t3"), is_land=True, rarity="common", basic=True)]
+    fronts, backs = assign_slots(lsv + basics + trk)
+    ids = {s.sheet_id for s in fronts} | {b.sheet_id for b in backs if b}
+    sheets = {i: Sheet(i, f"s{i}.jpg", f"https://h/s{i}.jpg") for i in ids}
+    star_trek = Cube("set-trk", "Star Trek", trk, booster=True)
+    cube = Cube("lsv", "LSV Cube", lsv)
+
+    eight = build_save([cube], sheets, "https://h/back.jpg", basics, table=EIGHT, sets=[star_trek])
+    duel = build_save([cube], sheets, "https://h/back.jpg", basics, table=DUEL)
+    plain_eight = build_save([cube], sheets, "https://h/back.jpg", basics, table=EIGHT)
+
+    script = eight["LuaScript"]
+    cubes = json.loads(re.search(r"^CUBES_JSON = \[==\[(.*)\]==\]$", script, re.MULTILINE).group(1))
+    assert cubes == [{"key": "lsv", "name": "LSV Cube", "count": 30},
+                     {"key": "set-trk", "name": "Star Trek", "count": 3, "booster": True, "pack": 14}]
+    assert "set-trk" not in duel["LuaScript"], "sets are for the eight-player save only"
+    decks = dict(re.findall(r'\["([\w-]+)"\] = \[=*\[(.*?)\]=*\]', script.split("CUBE_DECKS = ", 1)[1].split("\n", 1)[0]))
+    set_deck = json.loads(decks["set-trk"])
+    notes = [json.loads(c["GMNotes"]) for c in set_deck["ContainedObjects"]]
+    assert [(n["rarity"], n["basic"]) for n in notes] == [("mythic", False), ("common", False), ("common", True)]
+    assert [c["CardID"] for c in set_deck["ContainedObjects"]] == [s.card_id for s in fronts[32:]]
+    # The cube's deck, its basics and its cards' notes are the same with or without the sets.
+    table_decks = [[o for o in save["ObjectStates"] if o["Name"] == "Deck"][0] for save in (eight, plain_eight)]
+    assert table_decks[0] == table_decks[1]
+    assert "rarity" not in table_decks[0]["ContainedObjects"][0]["GMNotes"]
+    assert script.split("CUBES_JSON")[0] == plain_eight["LuaScript"].split("CUBES_JSON")[0], "same basic lands"
+    assert "Choose the cube or set" in eight["XmlUI"] and "Star Trek  (set: play boosters)" in eight["XmlUI"]
+    guids = [c["GUID"] for c in set_deck["ContainedObjects"] + table_decks[0]["ContainedObjects"]]
+    assert len(guids) == len(set(guids))

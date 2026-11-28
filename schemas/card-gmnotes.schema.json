@@ -13,7 +13,9 @@
         "id": { "type": "string", "description": "Scryfall id (basic lands: the land's name)." },
         "cmc": { "type": "number", "minimum": 0 },
         "land": { "type": "boolean" },
-        "basic": { "type": "boolean" }
+        "basic": { "type": "boolean" },
+        "colors": { "type": "string", "pattern": "^W?U?B?R?G?$", "description": "Color identity in WUBRG order (\"\" = colorless); CPU drafters follow it." },
+        "rarity": { "enum": ["common", "uncommon", "rare", "mythic", "special", "bonus"], "description": "Only on a Magic set's cards (8P play boosters): booster.lua builds packs by it." }
       }
     },
     {

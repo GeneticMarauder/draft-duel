@@ -93,6 +93,12 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   (first Color | Card table = current list; the page also has the changelist and the previous list)
   and looks names up on Scryfall. `resolve` also accepts `cubecobra:<id>`. The first cube in `--cubes`
   is on the table at load; basics come from the first cube that lists them, else by name.
+- `sets.py` — Magic sets for the 8P save (`--sets`, default `latest:3`; also set codes or `none`):
+  `latest_sets` / `pick_latest` take Scryfall's newest released paper `expansion`s (not commander, masters or
+  Mystery Booster sets); `booster_pool` is a set's main run, every print numbered below its first basic land
+  (Scryfall's `booster` flag is false on recent sets; showcase / borderless / extended-art prints are numbered
+  after the basics), plus one print of each basic; `load_set` makes it a `Cube` with `booster=True`
+  (`key` `set-<code>`). Cards carry `rarity` and `basic`.
 - `sources.py` — (`Card.colors`: Scryfall color identity as WUBRG letters, written to GMNotes `colors` for
   the CPU drafters) CubeCobra mainboard ids → Scryfall `/cards/collection` → `Card`s; `fetch_cards_by_name`
   batches names and falls back to `/cards/named?exact=` (the collection endpoint misses some split cards
@@ -111,7 +117,9 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   decodes nothing. Headers use `lua_long_string` (enough `=` that card text can't end the string).
   `cube_pickers` writes the per-seat cube pickers into `<!--CUBE_PICKERS-->` (none for a one-cube save).
   `build_save(..., table=FOUR)` makes the four-player save: four hand zones, the cube at x 0, `SEATS_JSON`,
-  `zones.layout_for(38)`. `global_xml(mats, cubes, colors)` repeats every `<!--SEAT-->`…`<!--/SEAT-->`
+  `zones.layout_for(38)`. `build_save(..., sets=[...])` (the 8P save only) adds the sets after the cubes in
+  `CUBES_JSON` (`booster: true`, `pack` `BOOSTER_SIZE` 14) and `CUBE_DECKS`; their cards take the front sheets
+  after the basics, so the other saves' slots never move; their GMNotes add `rarity`. `global_xml(mats, cubes, colors)` repeats every `<!--SEAT-->`…`<!--/SEAT-->`
   block of ui.xml per seat (`{seat}` = its color); the pickers are per seat too. The script always holds
   both engines (`draft_core.lua`, `queue_draft.lua`, then `table.lua`).
 - `tokens.py` — tokens from the curated `data/tokens.csv` (one row per token; "Made by" lists cube
@@ -189,6 +197,10 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   becomes the CPU's colors (`colorsAfter`; fewer than two colors fill up from later colored picks). Then
   weighted random (`weight`): on-color 3, colorless 2, off-color but still within two colors 1, off-color 0;
   nothing scoring → any card.
+- `booster.lua` — `Booster`, pure: a play booster from a set's cards (`pools` by rarity from GMNotes; `open`:
+  1 rare or mythic (1 in 8), 2 wildcards of any rarity, 3 uncommons, 7 commons, 1 basic or common land (common
+  lands only there: Star Trek's 11 common planets made packs of lands); no
+  card twice; a missing rarity is filled from the rest of the set; rare first, land last).
 - `table.lua` — TTS adapter. Seats come from `SEATS_JSON` (default: the 1v1 table): `COLORS` (passing
   order), `SEAT_X`, `SEAT_SIDE`, `PLAYERS`; every placement goes through owner-relative helpers (`ownerU`,
   `worldX`, `seatPoint`) and `seatAt(p)` (whose part of the table a point is in, replacing the old z-sign
@@ -296,6 +308,11 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   one with `spawnObjectJSON(CUBE_DECKS[key])` at the old deck's position/rotation, non-interactable,
   then `computeLayout`. `updateCubeButtons` (from `updateUI`) relabels and hides the buttons once the
   draft starts or when the save has one cube. The status bar and the Start Draft broadcast name the cube.
+  A Magic set (`boosterSet()`: its entry has `booster`) reads "Set: <name>"; the draft's packs are its `pack`
+  size, and `dealTo` opens each with `Booster.open` and spawns copies of the set's cards
+  (`spawnObjectData` of `copyCardData`, GUIDs dropped) from `CUBE_DECKS[key]`, decoded once (`setCards`), so
+  the set's deck on the table stays whole and commons repeat across packs. 8 x 3 x 14 = 42 picks each.
+  (Not yet seen in TTS: spawning pack copies from deck data.)
   (Not yet seen in TTS: `spawnObjectJSON` of a full cube deck.)
 - `ui.xml` — status bar (hidden once the game starts), Start Draft button, Reset view, Next game,
   per-seat playmat and cube buttons (pickers are generated). No "your pick" prompt: the pack laid out
