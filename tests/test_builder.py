@@ -809,3 +809,15 @@ def test_cards_without_a_tokens_csv_row_get_scryfall_tokens() -> None:
     assert [t.label for t in used] == ["Goblin 1/1 Red", "Tribble 1/1 Green", "Treasure"]
     assert used[2].front_url == "https://csv/treasure.jpg", "a label already in tokens.csv reuses that row"
     assert used[1].front_url == "https://x/large/front/t/k/tribble.jpg" and used[1].text.startswith("Token Creature")
+
+
+def test_script_headers_keep_non_ascii_text_unescaped() -> None:
+    """TTS's Lua JSON.decode garbles backslash-u escapes (seen in TTS: an em dash came out as three letters)."""
+    from draft_duel.tts_save import global_lua
+
+    tokens = {"tokens": {"Borg 1/1 colorless": {"Description": "Token Artifact Creature — Borg"}}, "makers": {}}
+    script = global_lua(tokens=tokens, cubes=[{"key": "set-hob", "name": "Glóin's Set", "count": 1}],
+                        cube_decks={"set-hob": {"ContainedObjects": [{"Nickname": "Glóin the Mighty"}]}})
+    header = script.split("-- ", 1)[0]
+    assert r"\u" not in header, "no JSON unicode escapes in any header"
+    assert "Token Artifact Creature — Borg" in header and "Glóin the Mighty" in header

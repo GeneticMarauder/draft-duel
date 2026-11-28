@@ -180,6 +180,13 @@ def lua_long_string(text: str) -> str:
     return f"[{eq}[{text}]{eq}]"
 
 
+def _json(value: Any) -> str:
+    """JSON for a script header, with non-ASCII text left as itself. TTS's Lua JSON.decode turns a
+    backslash-u escape into the UTF-8 bytes as separate characters (seen in TTS: an em dash in a token's
+    type line showed as three letters), but copies the character itself fine."""
+    return json.dumps(value, ensure_ascii=False)
+
+
 def global_lua(basic_lands: list[dict[str, Any]] | None = None,
                tokens: dict[str, Any] | None = None,
                mats: list[dict[str, str]] | None = None,
@@ -200,14 +207,14 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
     drafter are included and the seat count picks one.
     """
     pkg = resources.files("draft_duel") / "lua"
-    decks = ", ".join(f"[{json.dumps(key)}] = {lua_long_string(json.dumps(deck))}"
+    decks = ", ".join(f"[{json.dumps(key)}] = {lua_long_string(_json(deck))}"
                       for key, deck in (cube_decks or {}).items())
-    header = (f"BASIC_LANDS_JSON = {lua_long_string(json.dumps(basic_lands or []))}\n"
-              f"TOKENS_JSON = {lua_long_string(json.dumps(tokens or {'tokens': {}, 'makers': {}}))}\n"
-              f"MATS_JSON = {lua_long_string(json.dumps(mats or []))}\n"
-              f"CUBES_JSON = {lua_long_string(json.dumps(cubes or []))}\n"
-              f"ZONES_JSON = {lua_long_string(json.dumps(zones or {}))}\n"
-              f"SEATS_JSON = {lua_long_string(json.dumps(table.script_header()))}\n"
+    header = (f"BASIC_LANDS_JSON = {lua_long_string(_json(basic_lands or []))}\n"
+              f"TOKENS_JSON = {lua_long_string(_json(tokens or {'tokens': {}, 'makers': {}}))}\n"
+              f"MATS_JSON = {lua_long_string(_json(mats or []))}\n"
+              f"CUBES_JSON = {lua_long_string(_json(cubes or []))}\n"
+              f"ZONES_JSON = {lua_long_string(_json(zones or {}))}\n"
+              f"SEATS_JSON = {lua_long_string(_json(table.script_header()))}\n"
               f"CUBE_DECKS = {{ {decks} }}\n")
     return (header + (pkg / "draft_core.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "queue_draft.lua").read_text(encoding="utf-8") + "\n"

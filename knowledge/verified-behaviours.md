@@ -71,6 +71,12 @@ one line, what you saw, where it matters, and the date if you know it.
 - 8P set drafts (2026-11-28, singleplayer): `spawnObjectData` copies of cards from a set deck's embedded
   JSON (GUIDs dropped) come back as objects at once, take their images from the sheets, lock and flip
   like dealt cube cards; Start Draft with Star Trek dealt every pack in well under a second.
+- TTS's Lua `JSON.decode` turns a `—`-style escape into its UTF-8 bytes as separate characters
+  (2026-11-28: "Token Artifact Creature â Borg"; every set-card copy and token text with a dash
+  or accent). Literal non-ASCII text decodes fine, so script headers are written with `ensure_ascii=False`
+  (`tts_save._json`). `spawnObjectJSON` (C#) was never affected.
+- Starting a set draft the first time makes TTS stop answering for ~20 s while it downloads and decodes the
+  set's sheets (Beta: 13); it carries on by itself, and later starts are quick (images cached).
 - Computer-use clicks on the XML UI right after TTS gains focus can miss (Start Draft, the Cube button);
   the same click a little later works. Not a bug in the mod.
 
