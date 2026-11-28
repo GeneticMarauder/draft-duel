@@ -225,7 +225,13 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   (current pack: 5 cards at 1.5x, side by side, locked, with an on-card **Draft** button and a
   right-click "Draft this card"), then the 12x4 pick grid (0.65x). Bots draft for seats empty at
   Start Draft (1v1 and 4P; in 8P an empty seat sits out). State persists via `onSave`/`onLoad` (buttons, menus and visibility are reapplied).
-  Chat commands: `!draftdebug` (geometry dump), `!draftauto [n]` (random picks for testing).
+  Chat commands: `!draftdebug` (geometry dump), `!draftauto [n]` (random picks for testing), `!gametest [n]`
+  (§ game test bot, `gameTest(n)`: during a game a bot takes every seat in `PLAY`, checks the deck saved in the
+  deck editor came through — `owned[color].main` all in library / hand / its side, no foreign card in the
+  library, library face down, sideboard pile = `owned[color].side`, 7 in hand at the start, a life counter —
+  then drags n hand cards onto free battlefield spots (pick up, move, drop; TTS merges a card dropped on
+  another), draws and untaps; every event handler is wrapped meanwhile so Lua errors are caught. Prints
+  PASS / FAIL counts only, no card names; `gameTestReport` holds the lines).
   `computeLayout` measures card size and felt height from the cube (falling back to `FELT_Y` 0.96 when
   the cube hasn't settled); it runs from `onLoad` after 10 frames and again at Start Draft.
   **Deck editor** (after pick 96, and on reload of a finished draft): every card on a player's half

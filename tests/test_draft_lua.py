@@ -2114,3 +2114,108 @@ def test_eight_player_set_draft_opens_play_boosters_of_copies_and_reaches_the_ga
 
     saved = g.onSave()
     assert json.loads(saved)["draft"]["packSize"] == 14 and json.loads(saved)["cubeKey"] == "set-tst"
+
+
+# ---------------------------------------------------------------- game test bot (!gametest)
+
+def _game_vs_bot(lua: LuaRuntime, sideboard: int = 3):
+    g = _finished_vs_bot(lua)
+    white = [o for o in _deck_cards(g) if o.pos.z < 0]
+    _move_to_sideboard(lua, g, white[:sideboard])
+    g.onReadyClicked(g.Player.White)
+    g.Mock.flush()
+    return g
+
+
+def _report(g) -> list[str]:
+    return list(_lua_list(g.gameTestReport))
+
+
+def test_game_test_bot_checks_each_deck_and_drags_cards_into_play() -> None:
+    lua = make_lua(with_table=True)
+    g = _game_vs_bot(lua)
+    assert g.onChat("!gametest", g.Player.White) is False
+    g.Mock.flush()
+    report = _report(g)
+    assert report[0] == "Game test (game 1): every seat PASS, 0 Lua errors", report
+    white = next(line for line in report if " White:" in line)
+    assert white.startswith("PASS White: deck 45 = library 38 + hand 7 + table 0, sideboard 3; dragged 3")
+    assert any(line.startswith("PASS Red:") for line in report), "the bot seat's deck is checked too"
+    on_table = [o for o in _deck_cards(g) if o.pos.z < 0 and abs(o.pos.z) < 10 and o.rot.z == 0
+                and not o.locked]
+    assert len(on_table) >= 3, "three cards lie face up on White's battlefield"
+    assert not any("White" in m and "Lua" in m for m in _lua_list(g.Mock.messages) if "LUA ERROR" in m)
+
+    g.onChat("!gametest 2", g.Player.White)  # again, mid-game: no opening-hand check, still clean
+    g.Mock.flush()
+    assert _report(g)[0].endswith("every seat PASS, 0 Lua errors"), _report(g)
+    spots = [(round(o.pos.x, 1), round(o.pos.z, 1)) for o in _deck_cards(g)
+             if o.pos.z < 0 and abs(o.pos.z) < 18 and o.rot.z == 0 and not o.locked]
+    assert len(spots) >= 5 and len(set(spots)) == len(spots), "each card dropped on a free spot (TTS merges overlaps)"
+
+
+def test_game_test_bot_finds_a_lost_card_and_a_lua_error_in_a_drop_handler() -> None:
+    lua = make_lua(with_table=True)
+    g = _game_vs_bot(lua)
+    library = next(o for o in g.Mock.objects.values() if o.kind == "Deck" and o.name == "White library")
+    lost = library.takeObject(lua.table(position=lua.table(x=60, y=2, z=60)))  # off the table: not on White's side
+    g.rehide = lambda *args: lua.eval('error("boom")')
+    original_drop = g.onObjectDrop
+    g.gameTest(3)
+    g.Mock.flush()
+    report = _report(g)
+    assert report[0].startswith("Game test (game 1): FAILED"), report
+    white = next(line for line in report if " White:" in line)
+    assert white.startswith("FAIL White:") and "1 deck cards missing" in white
+    assert any(line.startswith("LUA ERROR drop") or line.startswith("LUA ERROR onObjectDrop") for line in report)
+    assert "boom" in " ".join(report)
+    same = lua.eval("function(a, b) return rawequal(a, b) end")
+    assert same(g.onObjectDrop, original_drop), "the handlers are put back afterwards"
+    assert lost is not None
+
+
+def test_game_test_bot_waits_for_the_game() -> None:
+    lua = make_lua(with_table=True)
+    g = _finished_vs_bot(lua)  # still deck building
+    g.gameTest(3)
+    assert _report(g) == ["Game test: start a game first (Ready to play)."]
+
+
+def test_game_test_bot_after_next_game_and_in_the_eight_player_set_save() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = lua.globals()
+    g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
+                              + [{"key": "set-tst", "name": "Test Set", "count": SET_CARDS, "booster": True, "pack": 14}])
+    g.CUBE_DECKS["set-tst"] = _set_deck_json()
+    g.Mock.setupFour(515)
+    for color in SEATS4:
+        g.Player[color].seated = color in ("White", "Blue")
+    g.onLoad("")
+    g.Mock.flush()
+    g.switchCube("set-tst", "White")
+    g.Mock.flush()
+    g.onStartClicked(g.Player.White)
+    for color in ("White", "Blue"):
+        g.onChat("!draftauto 99", g.Player[color])
+        g.Mock.flush()
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    g.gameTest(3)
+    g.Mock.flush()
+    report = _report(g)
+    assert report[0] == "Game test (game 1): every seat PASS, 0 Lua errors", report
+    assert [line.split(":")[0] for line in report[1:]] == ["PASS White", "PASS Blue"], "only the seats in the game"
+
+    g.nextGame()  # cards come back to the deck editor; both ready again
+    g.Mock.flush()
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    g.gameTest(3)
+    g.Mock.flush()
+    report = _report(g)
+    assert report[0] == "Game test (game 2): every seat PASS, 0 Lua errors", report
+    assert all("deck 42 = library 35 + hand 7" in line for line in report[1:]), report

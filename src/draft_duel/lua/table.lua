@@ -256,6 +256,11 @@ function onChat(message, player)
     broadcastToAll("Private cards re-hidden.", { 0.6, 0.85, 1 })
     return false
   end
+  local t = message:match("^!gametest%s*(%d*)$")
+  if t then
+    gameTest(tonumber(t) or 3)
+    return false
+  end
   local n = message:match("^!draftauto%s*(%d*)$")
   if n then
     autoPick(tonumber(n) or 48)
@@ -2279,6 +2284,258 @@ function tryObjectEnterContainer(container, obj)
   local owner = seatAt(obj.getPosition())
   if owner == nil then return true end
   return ready[owner] == true -- ready players' piles are grouped on purpose
+end
+
+-- ---------------------------------------------------------------- game test bot
+-- "!gametest [n]" (or gameTest(n)) during a game: a bot takes each seat in
+-- turn and checks the deck it saved in the deck editor came through (every
+-- card of owned[color].main in its library, hand or on its side of the table,
+-- nobody else's card in its library, the library face down, the sideboard
+-- pile holding owned[color].side, 7 cards in hand at the start, a life
+-- counter), then drags n cards (default 3) from hand onto its battlefield the
+-- way a player does (pick up, move, drop), draws one with the Draw button's
+-- function and untaps. It does not play Magic. While it runs, every event
+-- handler is wrapped so a Lua error from TTS's own events is caught too; the
+-- report goes to chat as counts and PASS / FAIL lines only (no card names:
+-- hands stay private).
+
+GAME_TEST_PLAY_D = 7     -- the bot drops cards this far from the middle line...
+GAME_TEST_PLAY_U = -10   -- ...from this owner-relative x rightward
+GAME_TEST_STEP = 2.6
+GAME_TEST_COLS = 8       -- spots per row (u -10 .. 8.2), three rows toward the hand
+GAME_TEST_SETTLE = 1.5   -- seconds TTS gets to settle the moves before the checks
+GAME_TEST_HANDLERS = { "onObjectPickUp", "onObjectDrop", "onObjectSpawn", "onObjectLeaveContainer",
+  "onObjectEnterContainer", "onObjectStateChange", "tryObjectEnterContainer", "onObjectEnterZone",
+  "onObjectLeaveZone", "onPlayerAction" }
+
+local gameTestErrors = nil  -- "where: error" lines while a test runs
+gameTestReport = nil        -- the last report's lines (read by tests and draft-duel-live)
+
+local function testCall(where, fn, ...)
+  local ok, err = pcall(fn, ...)
+  if not ok and gameTestErrors then table.insert(gameTestErrors, where .. ": " .. tostring(err)) end
+  return ok
+end
+
+-- Wraps every event handler so its errors are recorded instead of lost; returns the undo.
+local function catchHandlerErrors()
+  local saved = {}
+  for _, name in ipairs(GAME_TEST_HANDLERS) do
+    local original = _G[name]
+    if type(original) == "function" then
+      saved[name] = original
+      _G[name] = function(...)
+        local ok, result = pcall(original, ...)
+        if ok then return result end
+        if gameTestErrors then table.insert(gameTestErrors, name .. ": " .. tostring(result)) end
+        if name == "tryObjectEnterContainer" then return true end
+        return nil
+      end
+    end
+  end
+  return function()
+    for name, original in pairs(saved) do _G[name] = original end
+  end
+end
+
+local function guidSet(list)
+  local set = {}
+  for _, g in ipairs(list or {}) do set[g] = true end
+  return set
+end
+
+-- Where each of the seat's main-deck cards is now: library, hand, its side of the table, or missing;
+-- foreign counts cards in its library that are not its deck's.
+local function deckCensus(color)
+  local mine = guidSet(owned[color] and owned[color].main)
+  local census = { library = 0, hand = 0, table = 0, missing = 0, foreign = 0 }
+  local seen = {}
+  local lib = findLibrary(color)
+  if lib and lib.type == "Deck" then
+    for _, entry in ipairs(lib.getObjects()) do
+      if mine[entry.guid] then
+        census.library = census.library + 1
+        seen[entry.guid] = true
+      else
+        census.foreign = census.foreign + 1
+      end
+    end
+  elseif lib and lib.type == "Card" then
+    if mine[lib.getGUID()] then
+      census.library = 1
+      seen[lib.getGUID()] = true
+    else
+      census.foreign = 1
+    end
+  end
+  for _, o in ipairs(Player[color].getHandObjects() or {}) do
+    if mine[o.getGUID()] and not seen[o.getGUID()] then
+      census.hand = census.hand + 1
+      seen[o.getGUID()] = true
+    end
+  end
+  for g in pairs(mine) do
+    if not seen[g] then
+      local o = getObjectFromGUID(g)
+      if o and seatAt(o.getPosition()) == color then
+        census.table = census.table + 1
+      else
+        census.missing = census.missing + 1
+      end
+    end
+  end
+  return census, lib
+end
+
+local function sideboardCount(color)
+  local guid = piles[color] and piles[color].sideboard
+  local pile = guid and getObjectFromGUID(guid) or nil
+  if pile == nil then return 0 end
+  if pile.type == "Deck" then return pile.getQuantity() end
+  return 1
+end
+
+local function lifeCounter(color)
+  for _, o in ipairs(getObjects()) do
+    if o.type == "Counter" and o.getName() == color .. " life" then return o end
+  end
+  return nil
+end
+
+local function handCards(color)
+  local out = {}
+  for _, o in ipairs(Player[color].getHandObjects() or {}) do
+    if o.type == "Card" then table.insert(out, o) end
+  end
+  return out
+end
+
+-- Checks the seat's deck as dealt; returns the failures and a counts line.
+local function checkDeck(color, census, lib, atStart)
+  local fails = {}
+  local deckSize = #(owned[color] and owned[color].main or {})
+  if deckSize < MIN_DECK and not bots[color] then table.insert(fails, "deck has " .. deckSize .. " cards") end
+  if lib == nil then table.insert(fails, "no library found") end
+  if census.missing > 0 then table.insert(fails, census.missing .. " deck cards missing") end
+  if census.foreign > 0 then table.insert(fails, census.foreign .. " cards in the library are not this deck's") end
+  if lib and lib.type == "Deck" then
+    local z = lib.getRotation().z % 360
+    if math.abs(z - 180) > 10 then table.insert(fails, "library is face up") end
+  end
+  local sideWanted = #(owned[color] and owned[color].side or {})
+  local sideHave = sideboardCount(color)
+  if sideHave ~= sideWanted then table.insert(fails, "sideboard pile holds " .. sideHave .. " of " .. sideWanted) end
+  if atStart and census.hand ~= 7 then table.insert(fails, census.hand .. " cards in the opening hand") end
+  if lifeCounter(color) == nil then table.insert(fails, "no life counter") end
+  local counts = string.format("deck %d = library %d + hand %d + table %d, sideboard %d", deckSize,
+    census.library, census.hand, census.table, sideHave)
+  return fails, counts
+end
+
+-- A free card-sized spot on the seat's battlefield, row by row from GAME_TEST_PLAY_U / _D.
+-- (Seen in TTS: a card dropped onto another card merges with it into a pile, like a player's would.)
+local function freeSpot(color, card)
+  for row = 0, 2 do
+    for col = 0, GAME_TEST_COLS - 1 do
+      local p = seatPoint(color, GAME_TEST_PLAY_U + col * GAME_TEST_STEP, GAME_TEST_PLAY_D + row * (L.h + 0.6),
+        L.feltY + 1)
+      if spotIsFree(p.x, p.z, card) then return p end
+    end
+  end
+  return nil
+end
+
+-- Plays up to n cards from the seat's hand like a player dragging them: pick up, move, drop.
+local function dragIntoPlay(color, n)
+  local played = {}
+  for i, card in ipairs(handCards(color)) do
+    if i > n then break end
+    local spot = freeSpot(color, card)
+    if spot == nil then break end
+    testCall("pick up", onObjectPickUp, color, card)
+    card.setRotation({ x = 0, y = seatYaw(color), z = 0 })
+    card.setPosition(spot)
+    testCall("drop", onObjectDrop, color, card)
+    table.insert(played, card.getGUID())
+  end
+  return played
+end
+
+-- The checks once the moves have settled.
+local function checkPlayed(color, r)
+  local fails = {}
+  for _, g in ipairs(r.played) do
+    local o = getObjectFromGUID(g)
+    if o == nil then
+      table.insert(fails, "a played card vanished (merged into a pile?)")
+    elseif seatAt(o.getPosition()) ~= color or inSomeHand(o) then
+      table.insert(fails, "a played card is not on the battlefield")
+    elseif o.getLock() then
+      table.insert(fails, "a played card is locked")
+    end
+  end
+  local census = deckCensus(color)
+  local drew = r.library > 0 and 1 or 0
+  if census.hand ~= r.hand - #r.played + drew then
+    table.insert(fails, string.format("hand has %d after playing %d and drawing %d (expected %d)", census.hand,
+      #r.played, drew, r.hand - #r.played + drew))
+  end
+  if census.library ~= r.library - drew then
+    table.insert(fails, string.format("library has %d after drawing %d (expected %d)", census.library, drew,
+      r.library - drew))
+  end
+  if census.missing > 0 then table.insert(fails, census.missing .. " deck cards missing after playing") end
+  return fails
+end
+
+-- Runs the bot for every seat in the game, then reports (and calls onDone(lines) if given).
+function gameTest(n, onDone)
+  n = n or 3
+  if not playing or L == nil then
+    gameTestReport = { "Game test: start a game first (Ready to play)." }
+    printToAll(gameTestReport[1], { 1, 0.8, 0.3 })
+    if onDone then onDone(gameTestReport) end
+    return
+  end
+  gameTestErrors = {}
+  local restore = catchHandlerErrors()
+  local results = {}
+  for _, color in ipairs(PLAY) do
+    local census, lib = deckCensus(color)
+    -- The opening hand is only checked before anything has left it.
+    local atStart = census.table == 0 and census.library + census.hand == #(owned[color] and owned[color].main or {})
+      and not (mulligans and mulligans[color])
+    local fails, counts = checkDeck(color, census, lib, atStart)
+    local played = dragIntoPlay(color, n)
+    testCall("draw", drawCard, color)
+    testCall("untap", untapAll, color)
+    results[color] = { fails = fails, counts = counts, played = played, hand = census.hand, library = census.library }
+  end
+  Wait.time(function()
+    local lines, allPass = {}, true
+    for _, color in ipairs(PLAY) do
+      local r = results[color]
+      for _, f in ipairs(checkPlayed(color, r)) do table.insert(r.fails, f) end
+      local ok = #r.fails == 0
+      allPass = allPass and ok
+      table.insert(lines, string.format("%s %s: %s; dragged %d into play, drew 1%s", ok and "PASS" or "FAIL", color,
+        r.counts, #r.played, ok and "" or (" -- " .. table.concat(r.fails, "; "))))
+    end
+    restore()
+    local errors = gameTestErrors
+    gameTestErrors = nil
+    for _, e in ipairs(errors) do table.insert(lines, "LUA ERROR " .. e) end
+    local passed = allPass and #errors == 0
+    table.insert(lines, 1, string.format("Game test (game %d): %s, %d Lua errors", gameNumber or 1,
+      passed and "every seat PASS" or "FAILED", #errors))
+    gameTestReport = lines
+    for i, line in ipairs(lines) do
+      local color = { 1, 0.7, 0.4 }
+      if line:find("^PASS") or (i == 1 and passed) then color = { 0.5, 1, 0.5 } elseif i == 1 then color = { 1, 0.4, 0.4 } end
+      printToAll(line, color)
+    end
+    if onDone then onDone(lines) end
+  end, GAME_TEST_SETTLE)
 end
 
 -- ---------------------------------------------------------------- events
