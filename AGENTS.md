@@ -194,11 +194,14 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   checks), so the same code serves both tables. § four players overrides the sizes that must fit a quarter
   (pack 8 x 2 at 1.1x, queue stacks at `QUEUE_U`, deck columns u -15.8..15.8, tokens, cube parking).
   `layoutPack(color)` lays out a seat's current pack once per turn (`turnKey`: cards stay put between a
-  seat's two picks), adds Draft buttons (`pickable`), and stacks queued packs face-down to its right;
+  seat's two picks), adds Draft buttons (`pickable`), and stacks queued packs face-down to its right (`placeLocked`: placed a little high, then
+  set again 0.6 s later, for guests who saw them tilted);
   **CPU seats** (§ CPU seats; 8P only): Start Draft builds the pod from the seated players with
   `QueueDraft.pod(seated, 8)` (spread evenly: two players sit opposite, seats 1 and 5) and `setPod` sets
   `DRAFT_ORDER`, `CPU_SEATS` and `PLAY` (the table seats in the draft; `onLoad` rebuilds them from the draft's
-  `colors`). An empty seat sits out: deck building, Ready, `startGame` and the UI loop over `PLAY`, not `COLORS`.
+  `colors`). An empty seat sits out: deck building, Ready, `startGame` and the UI loop over `PLAY`, not `COLORS`. The draft has no `picks` for an empty seat: code that
+  loops over `COLORS` must allow for that (`privateOwner`, `onObjectStateChange`; seen in TTS as a Lua error on
+  every pickup/drop of the other player's cards).
   `isCpuSeat` is any pod seat with no place at the table.
   A CPU's packs (dealt and passed) wait in a locked pile `STASH_HEIGHT` above the middle of the table,
   invisible to every color (`stashPacks`, called by `layoutPack`, so `layoutPacks` re-hides them after a

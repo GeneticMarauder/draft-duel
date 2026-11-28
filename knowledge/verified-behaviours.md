@@ -58,6 +58,16 @@ one line, what you saw, where it matters, and the date if you know it.
   re-apply on every pickup/drop/state change, and again ~3 frames later.
 - Hidden zones are drawn as solid blocks in the owner's color and ignore their tint.
 - `setHiddenFrom(others)` lets others see the card back; `setInvisibleTo(others)` hides it entirely.
+- Multiplayer (8P, host White + guest Blue, 2026-11-28): on the guest's screen its own locked pack
+  cards stood tilted like dominoes, while the host's autosave 23 s later held them flat at their spots.
+  So a client can show a locked, script-moved card in a transform the host doesn't have; turning it
+  over (queued face-down -> face-up) is the suspect. `layoutPack` now places such cards slightly high
+  and sets the transform again 0.6 s later (`placeLocked`). Whether that cures it has not been seen yet.
+- Lua errors are not written to `Player.log`; they only show in the host's chat. The host's
+  `TS_AutoSave*.json` (every ~5 min, with a thumbnail of the host's view) holds the script state and
+  every transform, which is enough to inspect a game in progress without touching it.
+- That day `draft-duel-live exec` got no answer at all from the hosted multiplayer game (port 39999
+  was listening).
 
 ## Scripting lifecycle
 

@@ -1949,6 +1949,32 @@ def test_eight_player_draft_against_cpus_reaches_deck_building_and_the_game() ->
     assert _to_py(g.Mock.dealt) == {"White": 7, "Green": 7}, "only the players are dealt a hand"
 
 
+def test_empty_seat_before_a_player_does_not_break_their_cards() -> None:
+    """Red and Green sit out: Blue's picks and deck cards still re-hide and re-sort.
+
+    Seen in TTS (White + Blue, 8P): every pickup or drop of a Blue card raised a Lua
+    error (privateOwner read the picks of Red, who has none), so Blue's deck never re-sorted.
+    """
+    lua, g = _eight_table(humans=("White", "Blue"))
+    g.onStartClicked(g.Player.White)
+    g.Mock.flush()
+    pick = _pack_cards(g, "Blue")[0]
+    g.onDraftButton(pick, "Blue")
+    g.Mock.flush()
+    g.onObjectPickUp("Blue", pick)
+    g.onObjectDrop("Blue", pick)
+    g.onObjectStateChange(pick, "gone")
+    g.Mock.flush()
+    for color in ("White", "Blue"):
+        g.onChat("!draftauto 89", g.Player[color])
+        g.Mock.flush()
+    card = next(o for o in _deck_cards(g) if g.seatAt(o.pos) == "Blue")
+    card.setPosition(lua.table(x=g.worldX("Blue", 8), y=2, z=6))  # into Blue's sideboard
+    g.onObjectDrop("Blue", card)
+    g.Mock.flush()
+    assert g.Mock.ui["deckText_Blue"].startswith("Deck 44 ") and g.Mock.ui["deckText_Blue"].endswith("Sideboard 1")
+
+
 def test_eight_player_draft_refuses_a_cube_too_small_for_eight() -> None:
     _, g = _eight_table(cube=300)
     g.onStartClicked(g.Player.White)

@@ -351,6 +351,27 @@ function queuePosition(color, q, k)
     L.feltY + 0.2 + (k + extra * 16) * 0.03)
 end
 
+-- Places a locked pack card, then sets the same transform again a moment later.
+-- Seen in TTS (8P, a guest's own pack): locked cards a script turned over
+-- (queued face-down -> face-up, or back) sometimes stayed tilted on the guest's
+-- screen, leaning like dominoes, while the host saw them flat. The card is first
+-- placed SETTLE_LIFT above its spot, so the second placement is a real change
+-- TTS sends to every client; skipped if the card has moved (or gone) since.
+SETTLE_LIFT = 0.02
+SETTLE_DELAY = 0.6
+local function placeLocked(card, pos, rot)
+  card.setRotation(rot)
+  card.setPosition({ x = pos.x, y = pos.y + SETTLE_LIFT, z = pos.z })
+  Wait.time(function()
+    if card == nil or not card.getLock() then return end
+    local p = card.getPosition()
+    if math.abs(p.x - pos.x) > 0.01 or math.abs(p.z - pos.z) > 0.01
+        or math.abs(p.y - (pos.y + SETTLE_LIFT)) > 0.005 then return end
+    card.setRotation(rot)
+    card.setPosition(pos)
+  end, SETTLE_DELAY)
+end
+
 -- Lays a seat's packs out: the pack it is picking from on its pack rows
 -- (face-up, large, locked, with Draft buttons, hidden from everyone else: they
 -- see card backs) and any packs queued behind it as face-down stacks. The
@@ -371,8 +392,7 @@ function layoutPack(color, force)
         card.setInvisibleTo({})
         card.setLock(true)
         card.setScale({ x = PACK_SCALE, y = 1, z = PACK_SCALE })
-        card.setRotation({ x = 0, y = seatYaw(color), z = 0 })
-        card.setPosition(packPosition(color, i, n))
+        placeLocked(card, packPosition(color, i, n), { x = 0, y = seatYaw(color), z = 0 })
         if not pickable[id] then makePickable(card) end
       end
     end
@@ -386,8 +406,7 @@ function layoutPack(color, force)
         card.setInvisibleTo({})
         card.setLock(true)
         card.setScale({ x = QUEUE_SCALE, y = 1, z = QUEUE_SCALE })
-        card.setRotation({ x = 0, y = seatYaw(color), z = 180 })
-        card.setPosition(queuePosition(color, q, k))
+        placeLocked(card, queuePosition(color, q, k), { x = 0, y = seatYaw(color), z = 180 })
       end
     end
   end
@@ -2114,7 +2133,7 @@ function privateOwner(obj)
   if obj == nil or draft == nil then return nil end
   local id = obj.getGUID()
   for _, color in ipairs(COLORS) do
-    if inList(draft.picks[color], id) and not playing then return color end
+    if inList(draft.picks[color] or {}, id) and not playing then return color end
     if piles[color] and piles[color].sideboard == id then return color end
   end
   if building and isDeckCard(obj) then return seatAt(obj.getPosition()) end
@@ -2147,7 +2166,7 @@ end
 function onObjectStateChange(obj, oldGuid)
   if draft then
     for _, color in ipairs(COLORS) do
-      for i, id in ipairs(draft.picks[color]) do
+      for i, id in ipairs(draft.picks[color] or {}) do
         if id == oldGuid then draft.picks[color][i] = obj.getGUID() end
       end
     end
