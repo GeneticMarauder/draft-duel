@@ -15,7 +15,8 @@
         "land": { "type": "boolean" },
         "basic": { "type": "boolean" },
         "colors": { "type": "string", "pattern": "^W?U?B?R?G?$", "description": "Color identity in WUBRG order (\"\" = colorless); CPU drafters follow it." },
-        "rarity": { "enum": ["common", "uncommon", "rare", "mythic", "special", "bonus"], "description": "Only on a Magic set's cards (8P play boosters): booster.lua builds packs by it." }
+        "rarity": { "enum": ["common", "uncommon", "rare", "mythic", "special", "bonus"], "description": "Only on a Magic set's cards (8P play boosters): booster.lua builds packs by it." },
+        "pick": { "type": "number", "minimum": 0, "maximum": 1, "description": "Only on a ranked Magic set's cards (not basics): the card's 17lands stack rank, 1 = the set's best (ratings.py). CPU drafters take the card worth most (bot_drafter.lua)." }
       }
     },
     {
@@ -24,7 +25,7 @@
       "required": ["token"],
       "additionalProperties": false,
       "properties": {
-        "token": { "type": "string", "description": "Token label, a key of TOKENS_JSON.tokens." }
+        "token": { "type": "string", "description": "Token label, a key of TOKEN_CARDS." }
       }
     }
   ]

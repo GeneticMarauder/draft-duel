@@ -29,6 +29,7 @@ from draft_duel import sheets as sh
 from draft_duel.cubes import CUBES, DEFAULT_CUBES, load_cube, resolve
 from draft_duel.models import Card, Cube, Sheet, Token
 from draft_duel.seats import DUEL, EIGHT, FOUR
+from draft_duel.ratings import rank_set
 from draft_duel.sets import DEFAULT_SETS, latest_sets, load_set
 from draft_duel.sources import (
     CARD_SWAPS,
@@ -227,9 +228,11 @@ def main(argv: list[str] | None = None) -> None:
             by_name = fetch_cards_by_name(client, BASIC_NAMES)
             basics = [by_name[n] for n in BASIC_NAMES]
         set_infos = pick_sets(client, args.sets)
-        drafted_sets = [load_set(client, info) for info in set_infos]
+        drafted_sets = [rank_set(client, load_set(client, info)) for info in set_infos]
         for s in drafted_sets:
-            print(f"{s.name} (set, 8P only): {len(s.cards)} cards")
+            ranked = sum(c.pick is not None for c in s.cards)
+            order = f"17lands pick order for {ranked}" if ranked else "no 17lands data: CPUs draft by colors"
+            print(f"{s.name} (set, 8P only): {len(s.cards)} cards; {order}")
         cards = [c for cube in cubes for c in cube.cards]
         # Sets after the basics: the saves without sets keep the same sheet slots (tts_save.build_save).
         everything = cards + basics + [c for s in drafted_sets for c in s.cards]

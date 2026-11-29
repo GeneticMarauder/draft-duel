@@ -49,7 +49,7 @@ end
 setPod(DRAFT.order or COLORS)
 function isCpuSeat(color) return SEAT_X[color] == nil end
 
-CUBE_GUID = "c00001"   -- the cube deck in a fresh save; a switched cube gets a new GUID
+CUBE_GUID = "c00001"   -- the cube deck (spawned at Start Draft; a deck whose GUID is taken gets a new one)
 HAND_GUIDS = { White = "a00001", Red = "a00002", Green = "a00003", Blue = "a00004" }
 
 -- Every seat color, so a card can be hidden from all but its owner.
@@ -86,7 +86,8 @@ local piles = {}        -- color -> { library = guid, sideboard = guid }
 local playing = false   -- board set up for the game
 local firstPlayer = nil
 local booster = nil      -- { color = opener, cards = { guid, ... } } while Booster Tutor's pack is open
-local owned = {}         -- color -> { main = { guid, ... }, side = { guid, ... } } as of their last Ready
+local owned = {}         -- color -> { main = { guid, ... }, side = { guid, ... }, mainIds, sideIds, mainNames,
+                         -- sideNames (alongside) } as of their last Ready
 local tutored = {}       -- guids of cards taken with Booster Tutor this game (they leave after it)
 local gameNumber = 1
 local mats = {}          -- color -> { name = ..., guid = ... } for each seat's chosen playmat
@@ -421,7 +422,7 @@ function layoutPacks(force)
 end
 
 -- Deals a pack: count cards from the cube, or (a Magic set) a play booster of
--- copies spawned from the set's deck data (see § cubes, setCards).
+-- copies spawned from the set's card JSON (see § cubes, setCards, cardCopyJson).
 local function dealTo(color, count, packId)
   local set = boosterSet() and setCards() or nil
   local opened = set and Booster.open(set.pools, math.random, boosterSet().kind) or nil
@@ -430,8 +431,8 @@ local function dealTo(color, count, packId)
     local rotation = { x = 0, y = isCpuSeat(color) and 0 or seatYaw(color), z = 180 }
     local card
     if set then
-      local data = opened[i] and set.cards[opened[i]]
-      if data then card = spawnObjectData({ data = copyCardData(data), position = at, rotation = rotation }) end
+      local json = opened[i] and cardCopyJson(cubeKey, opened[i])
+      if json then card = spawnObjectJSON({ json = json, position = at, rotation = rotation }) end
     else
       card = cube.takeObject({ position = at, rotation = rotation, smooth = false })
     end
@@ -536,7 +537,8 @@ end
 -- their packs wait in a locked pile high above the middle of the table,
 -- invisible to everyone, and each card a CPU drafts is destroyed. They pick
 -- with BotDrafter: two random cards, then the colors of those picks (but never
--- passing the Power Nine, Sol Ring or Mana Crypt).
+-- passing the Power Nine, Sol Ring or Mana Crypt); in a Magic set ranked from
+-- 17lands, the best card by the stack rank, weighed by those colors.
 STASH_HEIGHT = 25      -- the CPU packs' pile floats this high above the felt (locked, invisible)
 
 function stashPosition(color, k)
@@ -580,13 +582,17 @@ end
 -- Mana Crypt whenever the pack has one, else BotDrafter's choice; updates the
 -- colors it follows.
 function botPick(color, cards)
-  local colors = {}
+  local colors, picks, ranked = {}, {}, false
   for i, id in ipairs(cards) do
-    colors[i] = cardInfo(getObjectFromGUID(id)).colors or ""
+    local info = cardInfo(getObjectFromGUID(id))
+    colors[i] = info.colors or ""
+    picks[i] = type(info.pick) == "number" and info.pick or false -- a set's 17lands stack rank
+    ranked = ranked or picks[i] ~= false
   end
   local n = draft:pickCount(color) + 1
   local i = BotDrafter.mustTake(cardNames(cards))
-    or BotDrafter.choose(botColors[color] or "", n, colors, function(m) return math.random(1, m) end)
+    or BotDrafter.choose(botColors[color] or "", n, colors, function(m) return math.random(1, m) end,
+      ranked and picks or nil)
   botColors[color] = BotDrafter.colorsAfter(botColors[color] or "", n, colors[i])
   return cards[i]
 end
@@ -868,9 +874,16 @@ function readyUp(color)
   end
   ready[color] = true
   -- Who owns what, so Next game can bring every card back to the right player.
-  owned[color] = { main = {}, side = {} }
-  for _, o in ipairs(main) do table.insert(owned[color].main, o.getGUID()) end
-  for _, o in ipairs(side) do table.insert(owned[color].side, o.getGUID()) end
+  -- mainIds / sideIds (card ids from GMNotes) and the names run alongside the GUID lists, so a
+  -- card TTS gave a new GUID is still recognised and a lost one can be restored (recoverOwned).
+  owned[color] = { main = {}, side = {}, mainIds = {}, sideIds = {}, mainNames = {}, sideNames = {} }
+  for _, area in ipairs({ "main", "side" }) do
+    for _, o in ipairs(area == "main" and main or side) do
+      table.insert(owned[color][area], o.getGUID())
+      table.insert(owned[color][area .. "Ids"], cardInfo(o).id or "")
+      table.insert(owned[color][area .. "Names"], o.getName())
+    end
+  end
   placeBoard(color) -- before the library lands in its slot
   gatherPile(color, main, LIBRARY_U, LIBRARY_D, "library")
   if #side > 0 then gatherPile(color, side, SIDEBOARD_U, SIDEBOARD_D, "sideboard") end
@@ -949,7 +962,8 @@ end
 -- During the game, right-clicking a card that makes tokens offers
 -- "Create <token>": the token appears beside that card (or, for a card in
 -- hand, on your side of the table). Which cards make which tokens comes from
--- the TOKENS_JSON script header, keyed by the card id in GMNotes. Menus are
+-- the TOKEN_MAKERS script header, keyed by the card id in GMNotes, and each
+-- token's card from TOKEN_CARDS (a JSON string for spawnObjectJSON). Menus are
 -- lost when a card goes into a deck or the game reloads, so they are re-added
 -- whenever a card appears.
 
@@ -962,18 +976,12 @@ TOKEN_U_MAX = 29       -- and inside the table's edges (owner-relative x)
 -- One of a kind: creating it again moves the existing card to you.
 UNIQUE_TOKENS = { ["The Monarch"] = true, ["Day // Night"] = true }
 
-local tokenData = { tokens = {}, makers = {} }
-
-function loadTokens()
-  if TOKENS_JSON then tokenData = JSON.decode(TOKENS_JSON) or tokenData end
-end
-
 -- Token labels this card makes, or nil.
 function tokensFor(obj)
   if obj == nil or obj.type ~= "Card" then return nil end
   local id = cardInfo(obj).id
   if id == nil then return nil end
-  return tokenData.makers[id]
+  return TOKEN_MAKERS and TOKEN_MAKERS[id]
 end
 
 -- Adds a card's game-time menu: "Create <token>" for each token it makes,
@@ -1092,8 +1100,8 @@ local function findToken(label)
 end
 
 function createToken(color, label, source)
-  local data = tokenData.tokens[label]
-  if data == nil or L == nil then return end
+  local json = TOKEN_CARDS and TOKEN_CARDS[label]
+  if json == nil or L == nil then return end
   if not inList(COLORS, color) then
     say(color, "Sit at " .. SEAT_NAMES .. " to create tokens.")
     return
@@ -1108,7 +1116,7 @@ function createToken(color, label, source)
       return
     end
   end
-  spawnObjectData({ data = data, position = tokenSpot(color, source), rotation = rot })
+  spawnObjectJSON({ json = json, position = tokenSpot(color, source), rotation = rot })
 end
 
 -- Drawn, dealt and searched-for cards are new objects with no menu yet.
@@ -1312,6 +1320,105 @@ local function sendToEditor(card, color, area, k)
   })
 end
 
+-- Owned cards Next game did not find by GUID: { color, area, index, id, name }.
+local function missingOwned(found)
+  local missing = {}
+  for _, color in ipairs(COLORS) do
+    local o = owned[color]
+    for _, area in ipairs({ "main", "side" }) do
+      for i, guid in ipairs(o and o[area] or {}) do
+        if not found[guid] then
+          local id = (o[area .. "Ids"] or {})[i]
+          table.insert(missing, { color = color, area = area, index = i, id = id ~= "" and id or nil,
+                                  name = (o[area .. "Names"] or {})[i] })
+        end
+      end
+    end
+  end
+  return missing
+end
+
+-- Spawns a fresh copy of a drafted card by its GMNotes id, from the save's cube or set
+-- (CUBE_INFOS / CUBE_CARDS, never decoded) or its basic lands: params as for spawnObjectJSON
+-- minus json. Returns false when the save has no such card.
+local cardIndex = { key = nil }
+function spawnCardById(id, params)
+  if cardIndex.key ~= cubeKey then
+    cardIndex = { key = cubeKey, byId = {} }
+    for i, info in ipairs(CUBE_INFOS and CUBE_INFOS[cubeKey] or {}) do
+      if info.id and cardIndex.byId[info.id] == nil then cardIndex.byId[info.id] = i end
+    end
+  end
+  local i = cardIndex.byId[id]
+  local json = i and cardCopyJson(cubeKey, i)
+  if json then
+    params.json = json
+    spawnObjectJSON(params)
+    return true
+  end
+  for _, data in ipairs(BASIC_LANDS or {}) do
+    local ok, note = pcall(function() return JSON.decode(data.GMNotes) end)
+    if ok and type(note) == "table" and note.id == id then
+      params.data = copyCardData(data)
+      spawnObjectData(params)
+      return true
+    end
+  end
+  return false
+end
+
+-- Safeguards for Next game, so a player never loses a card between games:
+--  1. a drafted card no one owns by GUID (TTS can give a card a new GUID, e.g. the last card
+--     left of a pile) is matched by its card id to a missing owned card, preferring the owner
+--     whose side of the table it lies on, and goes back to that player;
+--  2. an owned card still missing (destroyed, or lost) is restored: a fresh copy is spawned
+--     from the cube's data (spawnCardById) into its owner's deck or sideboard.
+-- Each player is told about their own restored cards.
+function recoverOwned(found, strays, send)
+  local missing = missingOwned(found)
+  if #missing == 0 then return end
+  local function claim(o, m)
+    owned[m.color][m.area][m.index] = o.getGUID()
+    found[o.getGUID()] = true
+    send(o, m.color, m.area)
+  end
+  for _, o in ipairs(strays) do
+    local id, side = cardInfo(o).id, seatAt(o.getPosition())
+    local best = nil
+    for k, m in ipairs(missing) do
+      if m.id == id or (m.id == nil and m.color == side) then
+        if best == nil or (m.color == side and missing[best].color ~= side) then best = k end
+      end
+    end
+    if best then claim(o, table.remove(missing, best)) end
+  end
+  local restored, lost = {}, {}
+  for _, m in ipairs(missing) do
+    local entry = m
+    if m.id and spawnCardById(m.id, {
+      position = { x = worldX(m.color, 0), y = L.feltY + 3, z = sideSign(m.color) * DECK_TOP_Z },
+      callback_function = function(o) claim(o, entry) end,
+    }) then
+      restored[m.color] = restored[m.color] or {}
+      table.insert(restored[m.color], m.name or m.id)
+    else
+      lost[m.color] = (lost[m.color] or 0) + 1
+    end
+  end
+  for _, color in ipairs(COLORS) do
+    local n = restored[color] and #restored[color] or 0
+    if n > 0 then
+      local names = table.concat(restored[color], ", ")
+      if not names:find("[%.!?]$") then names = names .. "." end -- "Set Phasers to . . ." ends itself
+      say(color, n .. (n == 1 and " card" or " cards") .. " from your deck went missing during the game and "
+        .. (n == 1 and "was" or "were") .. " put back: " .. names)
+    end
+    if lost[color] then
+      say(color, lost[color] .. (lost[color] == 1 and " card" or " cards") .. " from your deck could not be found.")
+    end
+  end
+end
+
 function nextGame()
   if not playing or L == nil then return end
   -- Deck-building rules from here on: tryObjectEnterContainer stops the cards
@@ -1335,8 +1442,17 @@ function nextGame()
   end
   -- Empty every pile holding someone's cards (library, sideboard, graveyard...).
   -- All but the last card are taken out; the last is left as a plain card.
+  -- From bags and the cube, only the players' own cards come out.
   for _, d in ipairs(getObjects()) do
-    if d.type == "Deck" and d.getGUID() ~= cubeGuid then
+    if d.type == "Bag" or (d.type == "Deck" and d.getGUID() == cubeGuid) then
+      for i, e in ipairs(d.getObjects()) do
+        local route = routeOf(e.guid)
+        if route and route ~= "cube" then
+          local p = d.getPosition()
+          d.takeObject({ guid = e.guid, position = { x = p.x, y = p.y + 3 + i * 0.05, z = p.z }, smooth = false })
+        end
+      end
+    elseif d.type == "Deck" then
       local entries = d.getObjects()
       local ours = false
       for _, e in ipairs(entries) do
@@ -1354,6 +1470,13 @@ function nextGame()
   Wait.time(function()
     local toCube = {}
     local count = {}  -- "<color><area>" -> cards sent there so far
+    local found = {}  -- GUID -> true for every owned card found
+    local strays = {} -- drafted cards no one owns by GUID
+    local function send(o, color, area)
+      local key = color .. area
+      count[key] = (count[key] or 0) + 1
+      sendToEditor(o, color, area, count[key] - 1)
+    end
     for _, o in ipairs(getObjects()) do
       if o.type == "Card" then
         local info = cardInfo(o)
@@ -1363,9 +1486,10 @@ function nextGame()
         elseif color == "cube" then
           table.insert(toCube, o)
         elseif color then
-          local key = color .. area
-          count[key] = (count[key] or 0) + 1
-          sendToEditor(o, color, area, count[key] - 1)
+          found[o.getGUID()] = true
+          send(o, color, area)
+        elseif info.id then
+          table.insert(strays, o)
         end
       elseif o.type == "Counter" and o.getName():find(" life$") then
         o.destruct()
@@ -1373,6 +1497,7 @@ function nextGame()
     end
     returnToCube(toCube)
     tutored = {}
+    recoverOwned(found, strays, send)
     broadcastToAll("Game over. Sideboard for game " .. gameNumber
       .. ": drag cards between your deck (left) and sideboard (right), then press Ready to play.", { 0.5, 1, 0.5 })
     Wait.time(function() startDeckBuilding(false) end, 0.5)
@@ -2054,14 +2179,15 @@ function onMatPick(player, _, id)
 end
 
 -- ---------------------------------------------------------------- cubes
--- The save offers several cubes (CUBES_JSON). The first is on the table when
--- the save loads; until the draft starts, either seat can switch with its
--- "Cube: <name>" button. Switching destroys the cube deck and spawns the
--- chosen one from its embedded save data (CUBE_DECKS[key], a JSON string, so
--- loading the save never decodes the other cubes).
+-- The save offers several cubes (CUBES_JSON); the first is chosen when the save
+-- loads. Until the draft starts, either seat can switch with its "Cube: <name>"
+-- button. No deck is on the table until Start Draft spawns the chosen one
+-- (spawnCube) from its embedded save data: CUBE_DECKS[key] (the deck without its
+-- cards) and CUBE_CARDS[key] (each card's JSON), joined by deckJson, so nothing is
+-- ever JSON.decoded (far too slow in TTS); CUBE_INFOS[key] indexes the cards.
 
 local cubePickerOpen = {}   -- color -> true while that seat's cube picker is shown
-local switchingCube = false -- a new cube deck is on its way
+local spawningCube = false -- the cube deck is on its way (spawnCube)
 
 function cubeName(key)
   for _, c in ipairs(CUBES) do
@@ -2099,20 +2225,30 @@ function draftLabel()
   return "the " .. (e and e.name or "cube")
 end
 
--- A set's cards: its deck data (one copy of each card, decoded from CUBE_DECKS
--- once per set) and Booster.pools of them. Packs are copies of these cards.
+-- A set's cards: Booster.pools of its CUBE_INFOS (card i is CUBE_CARDS[key][i]).
+-- Packs are copies of these cards (cardCopyJson). Nothing is JSON.decoded: in TTS
+-- that took 16 s for a 198 KB set, the whole game frozen.
 local setCache = { key = nil }
 function setCards()
   if setCache.key ~= cubeKey then
-    local deck = JSON.decode(CUBE_DECKS[cubeKey])
-    local infos = {}
-    for i, data in ipairs(deck.ContainedObjects) do
-      local ok, note = pcall(function() return JSON.decode(data.GMNotes) end)
-      infos[i] = (ok and type(note) == "table") and note or {}
-    end
-    setCache = { key = cubeKey, cards = deck.ContainedObjects, pools = Booster.pools(infos) }
+    setCache = { key = cubeKey, pools = Booster.pools(CUBE_INFOS and CUBE_INFOS[cubeKey] or {}) }
   end
   return setCache
+end
+
+-- The deck's JSON for spawnObjectJSON: CUBE_DECKS[key] is the deck without its
+-- cards, CUBE_CARDS[key] the cards' JSON (a deck written whole is used as it is).
+function deckJson(key)
+  local shell, cards = CUBE_DECKS and CUBE_DECKS[key], CUBE_CARDS and CUBE_CARDS[key]
+  if shell == nil or cards == nil then return shell end
+  return shell:sub(1, -2) .. ', "ContainedObjects": [' .. table.concat(cards, ", ") .. "]}"
+end
+
+-- Card i of a cube or set as JSON without its GUIDs (TTS gives the copy new ones).
+-- The build writes "GUID" first in every card and state.
+function cardCopyJson(key, i)
+  local json = CUBE_CARDS and CUBE_CARDS[key] and CUBE_CARDS[key][i]
+  return json and (json:gsub('"GUID": "%w+", ', ""))
 end
 
 -- A copy of a card's save data without its GUIDs (TTS gives the copy new ones).
@@ -2163,41 +2299,61 @@ function onCubePick(player, _, id)
   if choice then switchCube(choice.key, color) end
 end
 
--- Replaces the cube deck with another cube's (only before the draft starts).
+-- Chooses another cube (only before the draft starts). No deck is spawned yet:
+-- the chosen cube's deck comes onto the table at Start Draft (spawnCube), so
+-- neither loading the save nor switching cubes makes TTS load a cube's sheets.
+-- A deck already on the table (a save from before this) is removed.
 function switchCube(key, color)
   if draft and draft.started then
     say(color, "The cube can't change once the draft has started.")
     return
   end
-  local data = CUBE_DECKS and CUBE_DECKS[key]
-  if key == cubeKey or data == nil or switchingCube then return end
-  local position, rotation = { x = -6, y = 2, z = 0 }, { x = 0, y = 180, z = 180 }
-  if cube then
-    position, rotation = cube.getPosition(), cube.getRotation()
-    cube.destruct()
-  end
+  if key == cubeKey or CUBE_DECKS == nil or CUBE_DECKS[key] == nil or spawningCube then return end
+  if cube then cube.destruct() end
   cube = nil
-  switchingCube = true
+  cubeGuid = CUBE_GUID
+  cubeKey = key
+  updateUI()
+  local chosen = cubeEntry(key)
+  if chosen and chosen.booster then
+    broadcastToAll(color .. " chose " .. chosen.name .. ": a booster draft of its "
+      .. ((chosen.kind or "play") == "play" and "play boosters." or (chosen.pack .. "-card boosters.")), { 0.6, 0.85, 1 })
+  else
+    broadcastToAll(color .. " chose the " .. (cubeName(key) or key) .. " (" .. (chosen and chosen.count or "?")
+      .. " cards).", { 0.6, 0.85, 1 })
+  end
+end
+
+-- Where the cube deck lies: the middle line, left of centre at the 1v1 table,
+-- in the very middle of the four-player one (as the builder used to place it),
+-- face down. CUBE_Y is its centre resting on the felt (seen in TTS).
+CUBE_Y = 2.01
+function cubeHome()
+  return { x = PLAYERS > 2 and 0 or -6, y = CUBE_Y, z = 0 }, { x = 0, y = 180, z = 180 }
+end
+
+-- Puts the chosen cube's deck (CUBE_DECKS[cubeKey]) on the table, then calls
+-- onReady. TTS starts loading its sheets now, not when the save loads.
+function spawnCube(onReady)
+  local data = deckJson(cubeKey)
+  if data == nil then
+    broadcastToAll("No deck for " .. tostring(cubeKey) .. " in this save; rebuild it.", { 1, 0.3, 0.3 })
+    return
+  end
+  if spawningCube then return end
+  spawningCube = true
+  local position, rotation = cubeHome()
   spawnObjectJSON({
     json = data,
     position = position,
     rotation = rotation,
     callback_function = function(deck)
-      switchingCube = false
+      spawningCube = false
       cube = deck
       cubeGuid = deck.getGUID()
-      cubeKey = key
       deck.interactable = false
       computeLayout()
-      updateUI()
-      local chosen = cubeEntry(key)
-      if chosen and chosen.booster then
-        broadcastToAll(color .. " chose " .. chosen.name .. ": a booster draft of its "
-          .. ((chosen.kind or "play") == "play" and "play boosters." or (chosen.pack .. "-card boosters.")), { 0.6, 0.85, 1 })
-      else
-        broadcastToAll(color .. " chose the " .. (cubeName(key) or key) .. " (" .. deck.getQuantity() .. " cards).",
-          { 0.6, 0.85, 1 })
-      end
+      onReady()
     end,
   })
 end
@@ -2279,7 +2435,19 @@ end
 -- Cards dropped on each other must not merge into a pile while deck building
 -- (the cube in the middle still takes cards back).
 function tryObjectEnterContainer(container, obj)
-  if not building or not isDeckCard(obj) then return true end
+  if not isDeckCard(obj) then return true end
+  -- A drafted card never goes into a bag: TTS deletes whatever enters an infinite bag (the
+  -- EDH counter bags along the table's end), and an open corner black hole empties itself.
+  -- Only a basic land may go back into a land bag while deck building.
+  if container.type ~= "Deck" and container.type ~= "Card" then
+    return building and cardInfo(obj).basic == true and (container.getGMNotes() or ""):find("^basic%-bag") ~= nil
+  end
+  -- During a game a player's own card never merges into the cube parked at the table's edge.
+  if playing and container.getGUID() == cubeGuid then
+    local route = routeOf(obj.getGUID())
+    return route == nil or route == "cube"
+  end
+  if not building then return true end
   -- Booster Tutor picks go back into the cube when Next game starts the deck editor.
   if container.getGUID() == cubeGuid then return true end
   local owner = seatAt(obj.getPosition())
@@ -2562,12 +2730,14 @@ end
 function onStartClicked(player)
   if draft == nil then return end
   if draft.started then return end
-  if cube == nil then
-    broadcastToAll("Cube deck not found; reload the save.", { 1, 0.3, 0.3 })
-    return
-  end
   if not inList(COLORS, player.color) and not player.host then
     say(player.color, "Sit at " .. SEAT_NAMES .. " to start the draft.")
+    return
+  end
+  if cube == nil then
+    -- The save carries no cube deck (its sheets made loading hang): bring it now.
+    broadcastToAll("Bringing out " .. (cubeName(cubeKey) or "the cube") .. "...", { 0.6, 0.85, 1 })
+    spawnCube(function() onStartClicked(player) end)
     return
   end
   -- Measure now: onLoad's delayed layout may not have run yet (seen in TTS), and the
@@ -2680,7 +2850,6 @@ function onLoad(saved)
 
   BASIC_LANDS = {}
   if BASIC_LANDS_JSON then BASIC_LANDS = JSON.decode(BASIC_LANDS_JSON) or {} end
-  loadTokens()
   if MATS_JSON then MATS = JSON.decode(MATS_JSON) or {} end
   loadZones()
 

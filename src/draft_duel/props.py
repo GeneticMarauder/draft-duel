@@ -80,9 +80,11 @@ def _guids(obj: dict[str, Any]) -> list[str]:
     return out
 
 
-def merge(objects: list[dict[str, Any]], props: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``objects`` plus ``props``, giving any prop (or its contents) a fresh GUID if it would collide."""
-    taken = {g for o in objects for g in _guids(o)}
+def merge(objects: list[dict[str, Any]], props: list[dict[str, Any]],
+          reserved: list[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """``objects`` plus ``props``, giving any prop (or its contents) a fresh GUID if it would collide
+    with them or with ``reserved`` (objects the script spawns later, such as the cube decks)."""
+    taken = {g for o in [*objects, *reserved] for g in _guids(o)}
     out = list(objects)
     n = 0
     for prop in props:

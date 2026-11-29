@@ -51,18 +51,35 @@ end
 
 function Mock.newDeck(guid, count)
   local d = Mock.newObject(guid, "Deck")
-  d.cards = {}
+  d.cards, d.stored = {}, {}
   for i = 1, count do table.insert(d.cards, string.format("d%05x", i)) end
   d.shuffle = function() end
   d.getQuantity = function() return #d.cards end
+  d.getObjects = function()
+    local out = {}
+    for i, g in ipairs(d.cards) do out[i] = { guid = g, index = i - 1 } end
+    return out
+  end
   d.putObject = function(obj)
     if d.locked then return nil end -- like TTS: a locked deck refuses new cards
     if tryObjectEnterContainer and tryObjectEnterContainer(d, obj) == false then return nil end
     table.insert(d.cards, obj.guid)
+    d.stored[obj.guid] = obj -- a card put in comes back out as itself
     Mock.objects[obj.guid] = nil
   end
   d.takeObject = function(params)
-    local id = table.remove(d.cards, 1)
+    local at = 1
+    for i, g in ipairs(d.cards) do
+      if g == params.guid then at = i end
+    end
+    local id = table.remove(d.cards, at)
+    if d.stored[id] then
+      local o = d.stored[id]
+      d.stored[id] = nil
+      Mock.objects[id] = o
+      if params.position then o.setPosition(params.position) end
+      return o
+    end
     local c = Mock.newObject(id, "Card")
     -- Mana values 0..7 and every sixth card a land, like the real GMNotes payload.
     local n = tonumber(id:sub(2), 16)
@@ -303,7 +320,7 @@ end
 -- Like spawnObjectData, but the object data arrives as a JSON string.
 spawnObjectJSON = function(params)
   Mock.spawnedJSON = (Mock.spawnedJSON or 0) + 1
-  return spawnObjectData({ data = JSON.decode(params.json), position = params.position,
+  return spawnObjectData({ data = (MockJSON or JSON).decode(params.json), position = params.position,
                            rotation = params.rotation, callback_function = params.callback_function })
 end
 -- A player pulling a card out of a bottomless bag and dropping it at pos.

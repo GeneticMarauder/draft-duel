@@ -17,6 +17,36 @@ from draft_duel.tts_save import (
     lua_long_string,
 )
 
+def _script_globals(save: dict, *names: str):
+    """Runs the script's header lines that set ``names`` and returns the Lua globals."""
+    from lupa import LuaRuntime
+
+    lua = LuaRuntime()
+    for line in save["LuaScript"].split("\n"):
+        if line.split(" = ", 1)[0] in names:
+            lua.execute(line)
+    return lua.globals()
+
+
+def _cube_decks(save: dict) -> dict[str, dict]:
+    """Every cube's deck as the script spawns it: CUBE_DECKS (the deck without its cards) joined with
+    CUBE_CARDS (the save puts no deck on the table), checked against CUBE_INFOS."""
+    import json
+
+    g = _script_globals(save, "CUBE_DECKS", "CUBE_CARDS", "CUBE_INFOS")
+    decks = {}
+    for key, shell in g.CUBE_DECKS.items():
+        deck = json.loads(shell)
+        deck["ContainedObjects"] = [json.loads(c) for c in g.CUBE_CARDS[key].values()]
+        infos = list(g.CUBE_INFOS[key].values())
+        assert len(infos) == len(deck["ContainedObjects"])
+        for card, info in zip(deck["ContainedObjects"], infos):
+            assert info["id"] == json.loads(card["GMNotes"])["id"], "CUBE_INFOS follows the cards"
+            assert next(iter(card)) == "GUID", "the script drops a copy's GUID by its place"
+        decks[key] = deck
+    return decks
+
+
 NORMAL = {"id": "n1", "name": "Lightning Bolt", "type_line": "Instant", "mana_cost": "{R}",
           "oracle_text": "Deal 3.", "image_uris": {"large": "https://x/large/front/a/b/n1.jpg"}}
 DFC = {"id": "d1", "name": "Delver // Aberration", "card_faces": [
@@ -82,7 +112,8 @@ def test_save_structure() -> None:
     sheets = {i: Sheet(i, f"s{i}.jpg", f"https://h/s{i}.jpg") for i in ids}
     save = build_save([Cube("lsv", "LSV Cube", cards)], sheets, "https://h/back.jpg")
 
-    deck = next(o for o in save["ObjectStates"] if o["Name"] == "Deck")
+    assert not [o for o in save["ObjectStates"] if o["Name"] == "Deck"], "no cube on the table: the script spawns it"
+    deck = _cube_decks(save)["lsv"]
     assert deck["GUID"] == "c00001" and len(deck["ContainedObjects"]) == 140
     assert deck["DeckIDs"] == [c["CardID"] for c in deck["ContainedObjects"]]
     guids = [c["GUID"] for c in deck["ContainedObjects"]]
@@ -106,7 +137,7 @@ def test_cards_carry_deck_editor_data_and_basics_reach_the_script() -> None:
     sheets = {s.sheet_id: Sheet(s.sheet_id, "s.jpg", "https://h/s.jpg") for s in fronts}
     save = build_save([Cube("lsv", "LSV Cube", cards)], sheets, "https://h/back.jpg", basics)
 
-    deck = next(o for o in save["ObjectStates"] if o["Name"] == "Deck")
+    deck = _cube_decks(save)["lsv"]
     notes = [json.loads(c["GMNotes"]) for c in deck["ContainedObjects"]]
     assert notes == [{"id": "a", "cmc": 1, "land": False, "basic": False, "colors": "R"},
                      {"id": "b", "cmc": 0, "land": True, "basic": False, "colors": ""}]
@@ -161,9 +192,9 @@ def test_tokens_reach_the_script_with_their_own_sheet() -> None:
     ids = {s.sheet_id for s in fronts} | {TOKEN_SHEET_BASE}
     sheets = {i: Sheet(i, f"s{i}.jpg", f"https://h/s{i}.jpg") for i in ids}
     save = build_save([Cube("lsv", "LSV Cube", cards)], sheets, "https://h/back.jpg", tokens=tokens, makers={"a": ["Treasure"]})
-    line = save["LuaScript"].split("\n")[1]
-    data = json.loads(line.removeprefix("TOKENS_JSON = [==[").removesuffix("]==]"))
-    assert data["makers"] == {"a": ["Treasure"]}
+    g = _script_globals(save, "TOKEN_CARDS", "TOKEN_MAKERS")
+    assert {k: list(v.values()) for k, v in g.TOKEN_MAKERS.items()} == {"a": ["Treasure"]}
+    data = {"tokens": {label: json.loads(card) for label, card in g.TOKEN_CARDS.items()}}
     treasure = data["tokens"]["Treasure"]
     assert treasure["Nickname"] == "Treasure" and json.loads(treasure["GMNotes"]) == {"token": "Treasure"}
     assert list(treasure["CustomDeck"]) == [str(TOKEN_SHEET_BASE)]
@@ -241,7 +272,7 @@ def test_playmats_reach_the_script_and_the_dropdowns() -> None:
     mats = [{"name": "Volcano", "url": "https://h/v.jpg", "thumb": "https://h/vt.jpg"},
             {"name": "Dragon's Hoard", "url": "https://h/d.jpg", "thumb": "https://h/dt.jpg"}]
     save = build_save([Cube("lsv", "LSV Cube", cards)], sheets, "https://h/back.jpg", mats=mats)
-    line = save["LuaScript"].splitlines()[2]
+    line = next(l for l in save["LuaScript"].splitlines() if l.startswith("MATS_JSON = "))
     assert json.loads(line.removeprefix("MATS_JSON = [==[").removesuffix("]==]")) == mats
     xml = save["XmlUI"]
     assert "<!--MAT_PICKERS-->" not in xml
@@ -334,7 +365,8 @@ def test_save_offers_every_cube_with_the_first_on_the_table() -> None:
     save = build_save([Cube("lsv", "LSV Cube", lsv), Cube("vintage", "MTGO Vintage Cube", vintage)],
                       sheets, "https://h/back.jpg")
 
-    (table_deck,) = [o for o in save["ObjectStates"] if o["Name"] == "Deck"]
+    assert not [o for o in save["ObjectStates"] if o["Name"] == "Deck"]
+    table_deck = _cube_decks(save)["lsv"]
     assert table_deck["GUID"] == "c00001" and table_deck["Nickname"] == "LSV Cube"
     assert len(table_deck["ContainedObjects"]) == 70
 
@@ -342,9 +374,7 @@ def test_save_offers_every_cube_with_the_first_on_the_table() -> None:
     cubes = json.loads(re.search(r"^CUBES_JSON = \[==\[(.*)\]==\]$", script, re.MULTILINE).group(1))
     assert cubes == [{"key": "lsv", "name": "LSV Cube", "count": 70},
                      {"key": "vintage", "name": "MTGO Vintage Cube", "count": 80}]
-    decks = dict(re.findall(r'\["(\w+)"\] = \[==\[(.*?)\]==\]', script.split("CUBE_DECKS = ", 1)[1].split("\n", 1)[0]))
-    vintage_deck = json.loads(decks["vintage"])
-    assert json.loads(decks["lsv"]) == table_deck
+    vintage_deck = _cube_decks(save)["vintage"]
     assert vintage_deck["Nickname"] == "MTGO Vintage Cube" and len(vintage_deck["ContainedObjects"]) == 80
 
     guids = [c["GUID"] for d in (table_deck, vintage_deck) for c in d["ContainedObjects"]]
@@ -445,8 +475,9 @@ def test_props_are_read_from_the_edh_save_locked_and_never_collide(tmp_path: Pat
         return [o["GUID"]] + [g for c in o.get("ContainedObjects") or [] for g in guids(c)]
     every = [g for o in save["ObjectStates"] for g in guids(o)]
     assert len(every) == len(set(every)), "no GUID is used twice"
-    assert save["ObjectStates"][2]["GUID"] == "c00001", "the cube keeps its fixed GUID"
-    assert len(save["ObjectStates"]) == 3 + len(wanted)
+    reserved = set(guids(_cube_decks(save)["lsv"]))
+    assert "c00001" in reserved and not reserved & set(every), "props never take a GUID the cube deck will use"
+    assert len(save["ObjectStates"]) == 2 + len(wanted)
 
 
 def test_props_name_what_the_edh_mod_no_longer_has(tmp_path: Path) -> None:
@@ -560,8 +591,7 @@ def test_four_player_save_seats_four_and_runs_the_queue_draft() -> None:
         t = h["Transform"]
         assert t["posX"] == seat.x and t["posZ"] == seat.side * FOUR.hand_d
         assert t["scaleX"] / 2 < abs(seat.x), "a hand zone stays in its own quarter"
-    deck = next(o for o in save["ObjectStates"] if o["GUID"] == "c00001")
-    assert deck["Transform"]["posX"] == 0
+    assert _cube_decks(save)["lsv"]["Transform"]["posX"] == 0
 
     lua = save["LuaScript"]
     seats_line = next(x for x in lua.splitlines() if x.startswith("SEATS_JSON = "))
@@ -727,13 +757,14 @@ def test_eight_player_save_offers_sets_after_cubes_without_moving_cube_slots() -
                      {"key": "set-trk", "name": "Star Trek", "count": 3, "booster": True, "kind": "play",
                       "pack": 14}]
     assert "set-trk" not in duel["LuaScript"], "sets are for the eight-player save only"
-    decks = dict(re.findall(r'\["([\w-]+)"\] = \[=*\[(.*?)\]=*\]', script.split("CUBE_DECKS = ", 1)[1].split("\n", 1)[0]))
-    set_deck = json.loads(decks["set-trk"])
+    set_deck = _cube_decks(eight)["set-trk"]
+    infos = _script_globals(eight, "CUBE_INFOS").CUBE_INFOS["set-trk"]
+    assert [(i["rarity"], i["basic"]) for i in infos.values()] == [("mythic", False), ("common", False), ("common", True)]
     notes = [json.loads(c["GMNotes"]) for c in set_deck["ContainedObjects"]]
     assert [(n["rarity"], n["basic"]) for n in notes] == [("mythic", False), ("common", False), ("common", True)]
     assert [c["CardID"] for c in set_deck["ContainedObjects"]] == [s.card_id for s in fronts[32:]]
     # The cube's deck, its basics and its cards' notes are the same with or without the sets.
-    table_decks = [[o for o in save["ObjectStates"] if o["Name"] == "Deck"][0] for save in (eight, plain_eight)]
+    table_decks = [_cube_decks(save)["lsv"] for save in (eight, plain_eight)]
     assert table_decks[0] == table_decks[1]
     assert "rarity" not in table_decks[0]["ContainedObjects"][0]["GMNotes"]
     assert script.split("CUBES_JSON")[0] == plain_eight["LuaScript"].split("CUBES_JSON")[0], "same basic lands"
@@ -821,3 +852,48 @@ def test_script_headers_keep_non_ascii_text_unescaped() -> None:
     header = script.split("-- ", 1)[0]
     assert r"\u" not in header, "no JSON unicode escapes in any header"
     assert "Token Artifact Creature — Borg" in header and "Glóin the Mighty" in header
+
+
+def test_set_cards_are_stack_ranked_by_17lands_pick_rate() -> None:
+    import json
+
+    import httpx
+
+    from draft_duel import ratings
+    from draft_duel.tts_save import card_note
+
+    rows = {"PremierDraft": [{"name": "Bomb", "seen_count": 4000, "pick_count": 3600},
+                             {"name": "Filler", "seen_count": 9000, "pick_count": 450},
+                             {"name": "Lucky", "seen_count": 2, "pick_count": 2},
+                             {"name": "Front // Back", "seen_count": 300, "pick_count": 150}],
+            "QuickDraft": [{"name": "Bomb", "seen_count": 100, "pick_count": 90},
+                           {"name": "Filler", "seen_count": 100, "pick_count": None}]}
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        fmt = request.url.params["format"]
+        asked.append((request.url.params["expansion"], fmt, request.url.params["start_date"]))
+        return httpx.Response(200, json=rows[fmt]) if fmt in rows else httpx.Response(503)
+
+    ratings.REQUEST_DELAY_S = 0
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        counts = ratings.fetch_counts(client, "tst")
+    assert [a[1] for a in asked] == list(ratings.DRAFT_FORMATS) and asked[0][0] == "TST"
+    assert counts["Bomb"] == (4100, 3690) and counts["Filler"] == (9100, 450), "summed over every format"
+
+    def card(id_: str, name: str, back: str | None = None, basic: bool = False) -> Card:
+        return Card(id_, Face(name, "", "u"), Face(back, "", "u") if back else None, basic=basic, rarity="common")
+
+    cards = [card("f", "Filler"), card("l", "Lucky"), card("b", "Bomb"), card("u", "Unseen"),
+             card("d", "Front", "Back"), card("p", "Plains", basic=True)]
+    counts["Plains"] = (5000, 4000)
+    ranked = {c.scryfall_id: c.pick for c in ratings.rank_cards(cards, counts)}
+    assert ranked["p"] is None, "basic lands are not ranked"
+    order = sorted((i for i in ranked if ranked[i] is not None), key=lambda i: -ranked[i])
+    assert order == ["b", "d", "l", "u", "f"], "Lucky's 2 of 2 is pulled toward the average; unseen is average"
+    assert ranked["b"] == 1 and ranked["f"] == 0.2
+    assert json.loads(card_note(ratings.rank_cards(cards, counts)[2], booster=True))["pick"] == 1
+    assert "pick" not in json.loads(card_note(cards[2], booster=True)), "unranked: no pick in GMNotes"
+
+    thin = {"Bomb": (40, 30), "Filler": (50, 5)}
+    assert all(c.pick is None for c in ratings.rank_cards(cards, thin)), "too little data: no ranks"

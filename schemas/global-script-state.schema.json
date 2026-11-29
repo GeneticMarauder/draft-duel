@@ -13,7 +13,7 @@
     "playing": { "type": "boolean" },
     "firstPlayer": { "type": ["string", "null"] },
     "booster": { "type": ["object", "null"], "description": "Open Booster Tutor booster: opener color + card GUIDs." },
-    "owned": { "type": "object", "description": "color -> { main = [guid], side = [guid] }, recorded at readyUp." },
+    "owned": { "type": "object", "description": "color -> { main = [guid], side = [guid], mainIds / sideIds = [GMNotes id], mainNames / sideNames = [name] (alongside main / side) }, recorded at readyUp; Next game matches or restores missing cards from them (recoverOwned)." },
     "tutored": { "type": "array", "items": { "type": "string" }, "description": "GUIDs taken with Booster Tutor this game." },
     "gameNumber": { "type": "integer", "minimum": 1 },
     "mats": { "type": "object", "description": "color -> { name, guid } of the seat's playmat tile." },

@@ -8,10 +8,13 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from lupa import LuaRuntime
 
 from draft_duel import zones
 from draft_duel.seats import DUEL, FOUR, Table
+from draft_duel.tts_save import deck_headers, token_headers
 
 LUA_DIR = resources.files("draft_duel") / "lua"
 MOCK = Path(__file__).parent / "lua" / "tts_mock.lua"
@@ -26,6 +29,27 @@ def _to_py(value: Any) -> Any:
     return value
 
 
+DECODE_LIMIT = 20_000  # TTS's JSON.decode does ~12 KB/s (seen: 16 s for 198 KB, the game frozen)
+
+
+def _small(text: str) -> str:
+    """The script may only JSON.decode small strings (GMNotes, saved state, short headers)."""
+    assert len(text) < DECODE_LIMIT, f"the script decoded {len(text)} bytes of JSON: it would freeze TTS"
+    return text
+
+
+def install_deck(lua: LuaRuntime, key: str, deck: dict) -> None:
+    """Adds (or replaces) one cube's or set's deck in the script's headers, as the build writes it."""
+    lua.execute(" ".join([
+        "local D, C, I = CUBE_DECKS, CUBE_CARDS, CUBE_INFOS;",
+        deck_headers({key: deck}).replace("\n", " "),
+        "for k, v in pairs(CUBE_DECKS) do D[k] = v end",
+        "for k, v in pairs(CUBE_CARDS) do C[k] = v end",
+        "for k, v in pairs(CUBE_INFOS) do I[k] = v end",
+        "CUBE_DECKS, CUBE_CARDS, CUBE_INFOS = D, C, I",
+    ]))
+
+
 def make_lua(with_table: bool = False, table: Table = DUEL) -> LuaRuntime:
     lua = LuaRuntime(unpack_returned_tuples=True)
     lua.execute((LUA_DIR / "draft_core.lua").read_text(encoding="utf-8"))
@@ -37,21 +61,22 @@ def make_lua(with_table: bool = False, table: Table = DUEL) -> LuaRuntime:
         g = lua.globals()
         g.JSON = lua.table(
             encode=lambda t: json.dumps(_to_py(t)),
-            decode=lambda s: lua.table_from(json.loads(s), recursive=True),
+            decode=lambda s: lua.table_from(json.loads(_small(s)), recursive=True),
         )
+        g.MockJSON = lua.table(decode=lambda s: lua.table_from(json.loads(s), recursive=True))
         g.BASIC_LANDS_JSON = json.dumps([
             {"Name": "Card", "Nickname": n,
              "GMNotes": json.dumps({"id": n, "cmc": 0, "land": True, "basic": True})}
             for n in ("Plains", "Island", "Swamp", "Mountain", "Forest")
         ])
-        g.TOKENS_JSON = json.dumps(TOKENS)
+        lua.execute(token_headers(TOKENS))
         g.MATS_JSON = json.dumps([{"name": n, "url": f"https://h/{n}.jpg"} for n in ("Volcano", "Aurora")])
         g.ZONES_JSON = json.dumps({**zones.layout_for(table.mat_w), "url": "https://h/zones.jpg"})
         if table is not DUEL:
             g.SEATS_JSON = json.dumps(table.script_header())
         g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES])
-        g.CUBE_DECKS = lua.table_from({k: json.dumps({"Name": "Deck", "Nickname": n, "ContainedObjects": [{}] * c})
-                                       for k, n, c in CUBES})
+        lua.execute(deck_headers({k: {"Name": "Deck", "Nickname": n, "ContainedObjects": [{}] * c}
+                                  for k, n, c in CUBES}))
         lua.execute((LUA_DIR / "table.lua").read_text(encoding="utf-8"))
     return lua
 
@@ -1106,25 +1131,27 @@ def test_players_switch_the_cube_before_the_draft() -> None:
     _choose_cube(g, "White", 2, as_color="Red")  # someone else's picker does nothing
     assert g.Mock.spawnedJSON is None and g.Mock.objects["c00001"] is not None
 
-    old = g.Mock.objects["c00001"]
-    old_place = (old.pos.x, old.pos.y, old.pos.z, old.rot.y, old.rot.z)
+    assert g.Mock.objects["c00001"] is not None  # a save from before the cube was left out of saves
     g.onCubeButton(g.Player.White, "-1", "cubeButton_White")
     assert g.Mock.ui["cubePicker_White.active"] == "true", "the button opens the picker"
     g.onCubePick(g.Player.White, "-1", "cubePick_White_2")
     g.Mock.flush()
     assert g.Mock.ui["cubePicker_White.active"] == "false", "picking closes it"
     assert g.Mock.objects["c00001"] is None, "the old cube is gone"
-    (deck,) = _cube_decks(g)
-    assert len(deck.cards) == 540 and deck.interactable is False
-    assert (deck.pos.x, deck.pos.y, deck.pos.z, deck.rot.y, deck.rot.z) == old_place, "same spot and facing"
+    assert _cube_decks(g) == [] and g.Mock.spawnedJSON is None, "no deck yet: it comes at Start Draft"
     assert g.Mock.ui["cubeButton_Red.text"] == "Cube: MTGO Vintage Cube", "both seats see the new cube"
     assert any("White chose the MTGO Vintage Cube (540 cards)" in m for m in _lua_list(g.Mock.messages))
 
-    _choose_cube(g, "Red", 2)  # already on the table: nothing to do
-    assert g.Mock.spawnedJSON == 1
+    _choose_cube(g, "Red", 2)  # already chosen: nothing to do
+    assert g.Mock.spawnedJSON is None
 
     g.onStartClicked(g.Player.White)
     g.Mock.flush()
+    assert g.Mock.spawnedJSON == 1
+    (deck,) = _cube_decks(g)
+    assert deck.interactable is False
+    assert (deck.pos.x, deck.pos.y, deck.pos.z, deck.rot.y, deck.rot.z) == (-6, 2.01, 0, 180, 180),         "the cube's usual spot, face down"
+    assert any("Bringing out MTGO Vintage Cube" in m for m in _lua_list(g.Mock.messages))
     assert g.Mock.ui["cubeButton_White.active"] == "false", "no switching once the draft starts"
     assert any("Drafting the MTGO Vintage Cube" in m for m in _lua_list(g.Mock.messages))
     g.switchCube("lsv", "Red")
@@ -1143,24 +1170,25 @@ def test_chosen_cube_survives_a_reload_and_the_draft_continues_from_it() -> None
     g.onLoad("")
     g.Mock.flush()
     _choose_cube(g, "Red", 2)
-    (deck,) = _cube_decks(g)
 
     saved = g.onSave()
     g.Mock.ui["cubeButton_White.text"] = "Cube: ?"  # TTS does not save UI labels
-    deck.interactable = True  # nor this
     g.onLoad(saved)
     g.Mock.flush()
     assert g.Mock.ui["cubeButton_White.text"] == "Cube: MTGO Vintage Cube"
-    assert deck.interactable is False
 
     g.onStartClicked(g.Player.Red)
     g.Mock.flush()
+    (deck,) = _cube_decks(g)
+    assert len(deck.cards) == 540 - 5, "the chosen cube came out at Start Draft (first pack dealt)"
     _play(lua, 7)
     saved = g.onSave()
+    deck.interactable = True  # TTS does not save this
     for o in g.Mock.objects.values():
         o.menu = lua.table()
     g.onLoad(saved)
     g.Mock.flush()
+    assert deck.interactable is False and [d.guid for d in _cube_decks(g)] == [deck.guid], "a reload finds the cube"
     _play(lua, 96 - 7)
     assert len(deck.cards) == 540 - 192
 
@@ -1173,9 +1201,11 @@ def test_switching_back_restores_the_first_cube() -> None:
     g.Mock.flush()
     _choose_cube(g, "White", 2)
     _choose_cube(g, "White", 1)
-    (deck,) = _cube_decks(g)
-    assert len(deck.cards) == 515
     assert g.Mock.ui["cubeButton_White.text"] == "Cube: LSV Cube"
+    g.onStartClicked(g.Player.White)
+    g.Mock.flush()
+    (deck,) = _cube_decks(g)
+    assert len(deck.cards) == 515 - 5 and deck.name == "LSV Cube"
 
 
 # ------------------------------------------------------------------ layout timing (seen in TTS)
@@ -2051,7 +2081,7 @@ def test_a_set_short_of_a_rarity_still_fills_every_pack() -> None:
 SET_CARDS = 120  # the made-up set below: 50 commons, 40 uncommons, 20 rares, 5 mythics, 5 basics
 
 
-def _set_deck_json() -> str:
+def _set_deck() -> dict:
     cards = []
     for i in range(SET_CARDS):
         rarity = "common" if i < 50 else "uncommon" if i < 90 else "rare" if i < 110 else "mythic" if i < 115 else "common"
@@ -2062,7 +2092,7 @@ def _set_deck_json() -> str:
                       "States": {"2": {"GUID": f"f{i:05x}", "Name": "Card", "Nickname": "Back"}} if i == 3 else None})
         if cards[-1]["States"] is None:
             del cards[-1]["States"]
-    return json.dumps({"Name": "Deck", "Nickname": "Test Set", "ContainedObjects": cards})
+    return {"Name": "Deck", "Nickname": "Test Set", "ContainedObjects": cards}
 
 
 def test_eight_player_set_draft_opens_play_boosters_of_copies_and_reaches_the_game() -> None:
@@ -2072,7 +2102,7 @@ def test_eight_player_set_draft_opens_play_boosters_of_copies_and_reaches_the_ga
     g = lua.globals()
     g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
                               + [{"key": "set-tst", "name": "Test Set", "count": SET_CARDS, "booster": True, "pack": 14}])
-    g.CUBE_DECKS["set-tst"] = _set_deck_json()
+    install_deck(lua, "set-tst", _set_deck())
     g.Mock.setupFour(515)
     for color in SEATS4:
         g.Player[color].seated = color in ("White", "Blue")
@@ -2082,10 +2112,11 @@ def test_eight_player_set_draft_opens_play_boosters_of_copies_and_reaches_the_ga
     g.Mock.flush()
     assert g.Mock.ui["cubeButton_White.text"] == "Set: Test Set"
     assert any("Blue chose Test Set" in m for m in _lua_list(g.Mock.messages))
-    (set_deck,) = [o for o in g.Mock.objects.values() if o.kind == "Deck" and o.name == "Test Set"]
-    assert len(set_deck.cards) == SET_CARDS
+    assert not [o for o in g.Mock.objects.values() if o.kind == "Deck"], "the set's deck comes at Start Draft"
 
     g.onStartClicked(g.Player.White)
+    (set_deck,) = [o for o in g.Mock.objects.values() if o.kind == "Deck" and o.name == "Test Set"]
+    assert (set_deck.pos.x, set_deck.pos.z) == (0, 0), "the middle of the four-player table"
     assert len(_cpu_cards(g)) == 6 * 14, "each CPU holds a 14-card pack (before they start picking)"
     g.Mock.flush()
     messages = list(_lua_list(g.Mock.messages))
@@ -2188,7 +2219,7 @@ def test_game_test_bot_after_next_game_and_in_the_eight_player_set_save() -> Non
     g = lua.globals()
     g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
                               + [{"key": "set-tst", "name": "Test Set", "count": SET_CARDS, "booster": True, "pack": 14}])
-    g.CUBE_DECKS["set-tst"] = _set_deck_json()
+    install_deck(lua, "set-tst", _set_deck())
     g.Mock.setupFour(515)
     for color in SEATS4:
         g.Player[color].seated = color in ("White", "Blue")
@@ -2230,3 +2261,187 @@ def test_classic_booster_is_a_rare_three_uncommons_and_eleven_commons() -> None:
         rarities = [infos[i]["rarity"] for i in pack]
         assert rarities == ["rare"] + ["uncommon"] * 3 + ["common"] * 11, rarities
         assert len(set(pack)) == 15 and not any(infos[i].get("land") for i in pack), "no basics, no repeats"
+
+
+def test_cpu_drafter_follows_the_17lands_stack_rank_weighed_by_its_colors() -> None:
+    lua = make_lua()
+    bd = lua.globals().BotDrafter
+    assert bd.value("UR", 1, "W", 0.9) == 0.9, "picks 1-2: the stack rank alone"
+    assert bd.value("UR", 5, "U", 0.5) == 0.5 and bd.value("UR", 5, "W", 0.5) == pytest.approx(0.1)
+    assert bd.value("R", 5, "G", 0.5) == pytest.approx(0.3) and bd.value("UR", 5, "", 0.5) == pytest.approx(0.4)
+    assert bd.value("UR", 5, "U", None) == 0, "unranked cards are worth nothing"
+
+    never = lambda n: pytest.fail("no roll without a tie")
+    colors = lua.table_from(["W", "U", "R", "", "G"])
+    picks = lua.table_from([0.95, 0.4, 0.6, 0.7, 0.3])
+    assert bd.choose("", 1, colors, never, picks) == 1, "first pick: the best card in the pack"
+    assert bd.choose("UR", 5, colors, never, picks) == 3, "then the best on-color card (0.6) over colorless (0.56)"
+    assert bd.choose("UB", 5, colors, never, picks) == 4, "colorless 0.7 x 0.8 beats on-color 0.4"
+    bomb = lua.table_from([0.98, 0.1, 0.05, False, False])
+    assert bd.choose("UR", 9, colors, never, bomb) == 1, "an off-color bomb (0.2) over on-color filler (0.1)"
+    seq = iter([2])
+    assert bd.choose("UR", 5, lua.table_from(["U", "R"]), lambda n: next(seq), lua.table_from([0.5, 0.5])) == 2, \
+        "ties go at random"
+    seq = iter([7, 1])
+    assert bd.choose("UR", 3, lua.table_from(["W", "B", "U", "G", "R"]), lambda n: next(seq),
+                     lua.table_from([False] * 5)) == 5, "no scored card: the color weights, as before"
+
+
+def test_eight_player_set_draft_cpus_open_on_the_best_ranked_card() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = lua.globals()
+    g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
+                              + [{"key": "set-tst", "name": "Test Set", "count": SET_CARDS, "booster": True,
+                                  "kind": "play", "pack": 14}])
+    deck = _set_deck()
+    for i, card in enumerate(deck["ContainedObjects"]):
+        note = json.loads(card["GMNotes"])
+        if not note["basic"]:
+            note["pick"] = round(1 - ((i * 37) % 115) / 115, 4)  # a shuffled stack, every score different
+        card["GMNotes"] = json.dumps(note)
+    install_deck(lua, "set-tst", deck)
+    g.Mock.setupFour(515)
+    for color in SEATS4:
+        g.Player[color].seated = color in ("White", "Blue")
+    g.onLoad("")
+    g.Mock.flush()
+    g.onCubePick(g.Player.Blue, None, "cubePick_Blue_3")
+    g.Mock.flush()
+    picked = []
+    original = g.botPick
+
+    def spy(color, cards):
+        scores = [json.loads(g.getObjectFromGUID(c).getGMNotes()).get("pick", 0) for c in _lua_list(cards)]
+        chosen = original(color, cards)
+        picked.append((color, scores, list(_lua_list(cards)).index(chosen)))
+        return chosen
+
+    g.botPick = spy
+    g.onStartClicked(g.Player.White)
+    g.Mock.flush()
+    firsts = {}
+    for color, scores, i in picked:
+        firsts.setdefault(color, (scores, i))
+    assert len(firsts) == 6, "every CPU picked"
+    for color, (scores, i) in firsts.items():
+        assert scores[i] == max(scores), f"{color} opened on its pack's best-ranked card"
+    assert all(scores[i] > 0 for _, scores, i in picked if max(scores) > 0), "never a basic over a ranked card"
+
+
+def test_a_fresh_save_has_no_cube_on_the_table_until_start_draft() -> None:
+    # Loading a save with the cube's deck on the table made TTS load all its full-size sheets at once
+    # (23 for the LSV Cube) and hang; the builder now leaves it out and Start Draft spawns it.
+    lua = make_lua(with_table=True)
+    g = lua.globals()
+    g.Mock.setup(515)
+    g.Mock.objects.c00001 = None  # as the builder writes the save now
+    g.onLoad("")
+    g.Mock.flush()
+    assert g.Mock.ui["cubeButton_White.text"] == "Cube: LSV Cube" and "LSV Cube" in g.Mock.ui["statusText"]
+    assert _cube_decks(g) == []
+
+    g.onStartClicked(g.Player.White)
+    g.Mock.flush()
+    (deck,) = _cube_decks(g)
+    assert deck.name == "LSV Cube" and deck.interactable is False and g.Mock.spawnedJSON == 1
+    assert (deck.pos.x, deck.pos.y, deck.pos.z, deck.rot.y, deck.rot.z) == (-6, 2.01, 0, 180, 180)
+    assert len(_lua_list(g.Mock.packCards(g.Mock.packHolder()))) == 5, "and the draft starts"
+    g.onStartClicked(g.Player.White)
+    assert g.Mock.spawnedJSON == 1, "one cube only"
+    _play(lua, 96)
+    assert g.Mock.ui["statusText"].startswith("Deck building")
+
+
+# ---------------------------------------------------------------- Next game safeguards (a card went missing)
+
+
+def _owned(g) -> dict:
+    return json.loads(g.onSave())["owned"]
+
+
+def test_next_game_finds_a_card_with_a_new_guid_or_in_a_bag_and_restores_a_destroyed_one() -> None:
+    lua = make_lua(with_table=True)
+    g = _in_game(lua)
+    before = _owned(g)["White"]
+    assert len(before["mainIds"]) == len(before["main"]) == 48 and before["mainNames"][0].startswith("Card ")
+    hand = list(_lua_list(g.Player.White.getHandObjects()))
+
+    # 1. TTS gave a card a new GUID (seen: the last card left of a pile).
+    renamed = hand[0]
+    old_guid = renamed.guid
+    g.Mock.objects[old_guid] = None
+    renamed.guid = "zz0001"
+    g.Mock.objects["zz0001"] = renamed
+    # 2. A card destroyed during the game (an infinite bag or an open black hole deletes what enters).
+    lost = hand[1]
+    lost_id, lost_name = json.loads(lost.notes)["id"], lost.name
+    install_deck(lua, "lsv", {"Name": "Deck", "ContainedObjects": [
+        {"GUID": "d00001", "Name": "Card", "Nickname": lost_name, "GMNotes": lost.notes}]})
+    lost.destruct()
+    # 3. A card that ended up inside a bag (a dungeon bag; an older save let it in).
+    bagged = hand[2]
+    (bag,) = _lua_list(g.group(lua.table_from([bagged])))
+    bag.type = "Bag"
+    bag.pos = lua.table(x=-40, y=1, z=-20)
+
+    g.onNextGameClicked(g.Player.White)
+    g.onNextGameClicked(g.Player.White)
+    g.Mock.flush()
+    assert g.Mock.ui["deckText_White"].startswith("Deck 48 "), "every card is back"
+    mine = {o.guid: o for o in _deck_cards(g) if o.pos.z < 0}
+    assert "zz0001" in mine and bagged.guid in mine
+    after = _owned(g)["White"]
+    assert "zz0001" in after["main"] and old_guid not in after["main"], "owned follows the card's new GUID"
+    restored = [o for o in mine.values() if json.loads(o.notes)["id"] == lost_id]
+    assert len(restored) == 1 and restored[0].guid in after["main"], "a fresh copy of the lost card"
+    messages = list(_lua_list(g.Mock.messages))
+    assert f"White: 1 card from your deck went missing during the game and was put back: {lost_name}." in messages
+    assert not any(m.startswith("Red: ") and "missing" in m for m in messages), "nothing to tell Red"
+
+    g.onReadyClicked(g.Player.White)  # game 2 starts with the whole deck
+    g.Mock.flush()
+    assert len(_owned(g)["White"]["main"]) == 48 and g.Mock.dealt.White == 14
+
+
+def test_a_card_that_cannot_be_restored_is_reported() -> None:
+    lua = make_lua(with_table=True)
+    g = _in_game(lua)
+    list(_lua_list(g.Player.White.getHandObjects()))[0].destruct()  # the stub cube data has no such card
+    g.onNextGameClicked(g.Player.White)
+    g.onNextGameClicked(g.Player.White)
+    g.Mock.flush()
+    assert "White: 1 card from your deck could not be found." in list(_lua_list(g.Mock.messages))
+    assert g.Mock.ui["deckText_White"].startswith("Deck 47 ")
+
+
+def test_drafted_cards_never_go_into_bags_or_back_into_the_cube_during_a_game() -> None:
+    lua = make_lua(with_table=True)
+    g = _in_game(lua)
+    card, other = list(_lua_list(g.Player.White.getHandObjects()))[:2]
+    infinite = g.Mock.newObject("bag001", "Infinite")
+    black_hole = g.Mock.newObject("bag002", "Bag")
+    enter = g.tryObjectEnterContainer
+    assert enter(infinite, card) is False and enter(black_hole, card) is False, "TTS would delete it"
+    assert enter(other, card) is True, "cards still stack into piles on the battlefield"
+    cube = g.Mock.objects["c00001"]
+    assert enter(cube, card) is False, "a player's card never merges into the parked cube"
+    g.openBooster("White")
+    g.Mock.flush()
+    assert enter(cube, _booster(g)[0]) is True, "Booster Tutor's leftovers still go back into it"
+    token = g.Mock.newObject("tok001", "Card")
+    token.notes = json.dumps({"token": "Treasure"})
+    assert enter(infinite, token) is True, "tokens and other objects are not drafted cards"
+
+
+def test_only_a_basic_land_goes_back_into_a_land_bag_while_deck_building() -> None:
+    lua = make_lua(with_table=True)
+    g = _finished_vs_bot(lua)
+    land_bag = g.Mock.newObject("bag003", "Infinite")
+    land_bag.notes = "basic-bag:Plains"
+    basic = g.Mock.newObject("pl0001", "Card")
+    basic.notes = json.dumps({"id": "plains", "cmc": 0, "land": True, "basic": True})
+    pick = next(o for o in _deck_cards(g) if o.pos.z < 0)
+    assert g.tryObjectEnterContainer(land_bag, basic) is True
+    assert g.tryObjectEnterContainer(land_bag, pick) is False

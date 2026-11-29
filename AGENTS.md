@@ -92,7 +92,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   reads MTGO's official page (`MTGO_VINTAGE_URL`, always the latest iteration) with `parse_mtgo_cardlist`
   (first Color | Card table = current list; the page also has the changelist and the previous list)
   and looks names up on Scryfall. `resolve` also accepts `cubecobra:<id>`. The first cube in `--cubes`
-  is on the table at load; basics come from the first cube that lists them, else by name.
+  is the one chosen at load; basics come from the first cube that lists them, else by name.
 - `sets.py` — Magic sets for the 8P save (`--sets`, default `DEFAULT_SETS` = `latest:3,leb`: the newest three
   expansions and Limited Edition Beta; any mix of `latest:<n>` and set codes, or `none`):
   `latest_sets` / `pick_latest` take Scryfall's newest released paper `expansion`s (not commander, masters or
@@ -102,6 +102,13 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   (`key` `set-<code>`) and `pack_kind`: "play" (14 cards) for sets from `PLAY_BOOSTERS_FROM` (2024-02-09) on,
   else "classic" (15: Beta's 1 rare, 3 uncommons, 11 commons). Cards carry `rarity`, `basic` and `token_ids`
   (Scryfall `all_parts` tokens).
+- `ratings.py` — 17lands stack ranks for the sets (`rank_set`, run on every set at build): `fetch_counts` asks
+  17lands' `card_ratings/data` per `DRAFT_FORMATS` (Premier, Quick, Trad, Pick-Two) and sums each card's seen and
+  picked counts (its averages and win rates stay null until a card has thousands of games; the raw counts
+  are always there); `rank_cards` sorts by pick rate, picks / seen, smoothed toward the set's average with
+  `PRIOR_SEEN` 20 sightings (a card 17lands never saw ranks as average; basics unranked), and sets
+  `Card.pick` = `1 - (rank - 1) / n` → GMNotes `pick`. Under `MIN_SET_PICKS` (1000) picks for the whole set,
+  no ranks (The Hobbit, not on Arena; Beta). A failed request skips that format with a warning.
 - `sources.py` — (`Card.colors`: Scryfall color identity as WUBRG letters, written to GMNotes `colors` for
   the CPU drafters) CubeCobra mainboard ids → Scryfall `/cards/collection` → `Card`s; `fetch_cards_by_name`
   batches names and falls back to `/cards/named?exact=` (the collection endpoint misses some split cards
@@ -112,14 +119,18 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
 - `sheets.py` — 6x4 JPEG deck sheets (23 cards each; last slot is TTS's hidden-card slot) of Scryfall's
   "large" images at full size, 672x936 per card (4032x3744, so sheets stay ≤4096 px; the old 10x7 at
   409x570 looked soft in game); content-hashed filenames to defeat TTS's URL cache.
-- `tts_save.py` — save JSON: `Table_Custom` with our table image (`Table_RPG` without one), hand zones (fixed GUIDs), the first cube's deck on the table
-  (`c00001`; DFC backs as card state 2 on sheets ≥ 401; card fronts 1..300), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
+- `tts_save.py` — save JSON: `Table_Custom` with our table image (`Table_RPG` without one), hand zones (fixed GUIDs), **no cube deck on the
+  table** (the script spawns the chosen cube's deck at Start Draft: a deck on the table made TTS load all its
+  full-size sheets with the save, 23 for the LSV Cube, and the load hung; props never take a GUID a cube deck
+  uses, `props.merge(reserved=)`); each cube deck is `c00001` (DFC backs as card state 2 on sheets ≥ 401; card fronts 1..300), Global Lua + XML UI. The save's `Note` stays empty: TTS shows it as a text panel over the table. `build_save(cubes, …)`:
   cards take the front sheets cube by cube, then basics; card GUIDs are offset per cube so they never
   collide; each deck's `CustomDeck` lists only its own sheets. Every cube's deck is also embedded in the
-  script as a JSON string (`CUBE_DECKS[key]`, plus the `CUBES_JSON` list) — strings, so loading the save
-  decodes nothing. Headers use `lua_long_string` (enough `=` that card text can't end the string).
+  script (`deck_headers`): `CUBE_DECKS[key]` the deck without its cards, `CUBE_CARDS[key]` each card's JSON
+  (GUID first), `CUBE_INFOS[key]` each card's id / rarity / land / basic as a Lua table, plus the `CUBES_JSON`
+  list. Nothing big is ever `JSON.decode`d: TTS decodes ~12 KB/s with the game frozen (seen: Start Draft on
+  a set froze it for most of a minute); tokens likewise (`token_headers`: `TOKEN_CARDS`, `TOKEN_MAKERS`). Headers use `lua_long_string` (enough `=` that card text can't end the string).
   `cube_pickers` writes the per-seat cube pickers into `<!--CUBE_PICKERS-->` (none for a one-cube save).
-  `build_save(..., table=FOUR)` makes the four-player save: four hand zones, the cube at x 0, `SEATS_JSON`,
+  `build_save(..., table=FOUR)` makes the four-player save: four hand zones, the cube decks at x 0, `SEATS_JSON`,
   `zones.layout_for(38)`. `build_save(..., sets=[...])` (the 8P save only) adds the sets after the cubes in
   `CUBES_JSON` (`booster: true`, `pack` `BOOSTER_SIZE` 14) and `CUBE_DECKS`; their cards take the front sheets
   after the basics, so the other saves' slots never move; their GMNotes add `rarity`. `global_xml(mats, cubes, colors)` repeats every `<!--SEAT-->`…`<!--/SEAT-->`
@@ -201,7 +212,9 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   its pack has one. Otherwise picks 1-2 at random; their color identity
   becomes the CPU's colors (`colorsAfter`; fewer than two colors fill up from later colored picks). Then
   weighted random (`weight`): on-color 3, colorless 2, off-color but still within two colors 1, off-color 0;
-  nothing scoring → any card.
+  nothing scoring → any card. In a ranked set (GMNotes `pick`, `ratings.py`) `choose` takes the card worth
+  most instead (`value`: pick score x `RANKED` factor by that color weight: 1 / 0.8 / 0.6 / 0.2; picks 1-2 the
+  score alone, so a CPU opens on its pack's best card; ties at random); the colors still come from picks 1-2.
 - `booster.lua` — `Booster`, pure: a play booster from a set's cards (`pools` by rarity from GMNotes; `open`:
   kind "play": 1 rare or mythic (1 in 8), 2 wildcards of any rarity, 3 uncommons, 7 commons, 1 basic or common land (common
   lands only there: Star Trek's 11 common planets made packs of lands); no
@@ -247,7 +260,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   from the land buttons in the bottom panel (`onLandClicked`: left adds, right removes); a basic
   dropped in the sideboard is destroyed.
   `tryObjectEnterContainer` stops cards merging into piles. Card GMNotes carry
-  `{"id","cmc","land","basic"}`; basic-land card data comes from the `BASIC_LANDS_JSON` script header, token data from `TOKENS_JSON`.
+  `{"id","cmc","land","basic"}`; basic-land card data comes from the `BASIC_LANDS_JSON` script header, token data from `TOKEN_CARDS` / `TOKEN_MAKERS`.
   **Ready to play**: `readyUp` (min 40 cards; bot seats ready automatically) stacks the deck into a
   face-down library and the sideboard into a pile invisible to the opponent (`gatherPile`: the cards
   merge by themselves as they land, so `settlePile` finds the pile by position — `objectAt` — and waits
@@ -255,7 +268,7 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   every library, then `startGame` — when every seat is
   ready, `startGame` removes the land bags, moves the cube (and any discard pile from an older save) to the table edges,
   shuffles, deals 7 to each hand and spawns 20-life counters. `ready`, `piles`, `playing` persist.
-  **Tokens** (only while `playing`): a card whose GMNotes id is in `TOKENS_JSON.makers` gets a
+  **Tokens** (only while `playing`): a card whose GMNotes id is in `TOKEN_MAKERS` gets a
   right-click "Create <token>" per token; the token spawns in the nearest free card-sized spot beside
   the card (`tokenSpot`: along the row to the owner's right, then left, then rows toward the owner's
   hand; checked against every card/pile/counter's rotated bounds; kept on the owner's battlefield,
@@ -273,9 +286,18 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   it only lasts one game.
   **Next game** (button in TTS's toolbar row, just left of the player list, while `playing`; second click within 4 s confirms) → `nextGame`:
   piles holding owned cards are emptied (all but the last card taken out; the last stays as a plain
-  card), then every card is routed by GUID — `owned[color].main/side` (recorded at `readyUp`) back to
-  that player's deck/sideboard area, `tutored` back into the cube; tokens and "<color> life" counters
-  are destroyed. `building` is set first so `tryObjectEnterContainer` stops returning cards merging into
+  card; from bags and the cube only owned cards come out), then every card is routed by GUID —
+  `owned[color].main/side` (recorded at `readyUp`, with `mainIds`/`sideIds` and `mainNames`/`sideNames`
+  alongside) back to that player's deck/sideboard area, `tutored` back into the cube; tokens and
+  "<color> life" counters are destroyed. **Safeguards** (`recoverOwned`; a player kept finding one card
+  missing after a game): a drafted card no one owns by GUID is matched by card id to a missing owned card
+  (preferring the owner whose side it is on; TTS can re-GUID a card, e.g. a pile's last card) and goes
+  back to them; an owned card still missing is restored, a fresh copy from `CUBE_CARDS[cubeKey]` /
+  `BASIC_LANDS` (`spawnCardById`, by `CUBE_INFOS`) spawned into its owner's area, and the owner is told its name; one
+  with no data is reported. And `tryObjectEnterContainer` never lets a drafted card into a bag (TTS
+  deletes what enters an infinite bag, such as the EDH counter bags at the table's end, and an open
+  corner black hole empties itself) except a basic land into its land bag while building, nor a
+  player's own card into the cube while playing. `building` is set first so `tryObjectEnterContainer` stops returning cards merging into
   piles (the cube is always allowed); returning cards float (gravity off) spread over the columns.
   `gameNumber` increments and the deck editor reopens ("Sideboarding for game N");
   Ready to play starts the next game via the same `readyUp`/`startGame`. `owned`, `tutored` and
@@ -313,19 +335,25 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   one more card on the bottom (2nd: 1, 3rd: 2…), using the right-click
   "Put on bottom of library" that `addPlayMenu` now gives every drafted card in play (`putOnBottom`;
   not the opponent's card). `looks`, `mulligans`, `bottomOwed` persist; a new game clears them.
-  **Cubes** (§ cubes): `CUBES` comes from `CUBES_JSON`; `cubeKey` (which cube) and `cubeGuid` (its deck —
-  `c00001` only until a switch) persist; every former `CUBE_GUID` check uses `cubeGuid`. Until the draft
-  starts, each seat's "Cube: <name>" button (bottom right, above the playmat button) opens its picker
-  (`onCubeButton`); a choice → `onCubePick` → `switchCube`: destroys the cube deck and spawns the chosen
-  one with `spawnObjectJSON(CUBE_DECKS[key])` at the old deck's position/rotation, non-interactable,
-  then `computeLayout`. `updateCubeButtons` (from `updateUI`) relabels and hides the buttons once the
+  **Cubes** (§ cubes): `CUBES` comes from `CUBES_JSON`; `cubeKey` (which cube) and `cubeGuid` (its deck,
+  usually `c00001`) persist; every former `CUBE_GUID` check uses `cubeGuid`. A fresh save has no cube deck:
+  Start Draft (`onStartClicked`, cube nil) broadcasts "Bringing out <cube>...", `spawnCube` spawns
+  `deckJson(cubeKey)` (`CUBE_DECKS` + `CUBE_CARDS` joined) with `spawnObjectJSON` at `cubeHome()` (x -6 at the 1v1 table, 0 at the four-seat one,
+  `CUBE_Y` 2.01, face down), non-interactable, `computeLayout`, then runs Start Draft again; `spawningCube`
+  stops a second spawn. So TTS loads a cube's sheets when the draft starts, not with the save. Until the
+  draft starts, each seat's "Cube: <name>" button (bottom right, above the playmat button) opens its picker
+  (`onCubeButton`); a choice → `onCubePick` → `switchCube`: records `cubeKey` (a deck already on the table,
+  from an older save, is destroyed) and broadcasts the choice; nothing spawns until Start Draft. `updateCubeButtons` (from `updateUI`) relabels and hides the buttons once the
   draft starts or when the save has one cube. The status bar and the Start Draft broadcast name the cube.
   A Magic set (`boosterSet()`: its entry has `booster`) reads "Set: <name>"; the draft's packs are its `pack`
   size, and `dealTo` opens each with `Booster.open` and spawns copies of the set's cards
-  (`spawnObjectData` of `copyCardData`, GUIDs dropped) from `CUBE_DECKS[key]`, decoded once (`setCards`), so
+  (`spawnObjectJSON` of `cardCopyJson`, GUIDs dropped) from `CUBE_CARDS[key]`, with `Booster.pools` of
+  `CUBE_INFOS[key]` (`setCards`; never decoded), so
   the set's deck on the table stays whole and commons repeat across packs. 8 x 3 x 14 = 42 picks each.
   (Seen in TTS 2026-11-28: a Star Trek draft from deal to Ready, packs of copies with images.)
-  (Not yet seen in TTS: `spawnObjectJSON` of a full cube deck.)
+  (Seen in TTS 2026-11-28, multiplayer host: a fresh 8P save loads with no stall; Start Draft on Star Trek
+  spawns the set and deals packs of copies with no stall; Next game brings back a re-GUIDed, a destroyed and a
+  bag-dropped card; 7 ranked CPUs drafted 294 picks.)
 - `ui.xml` — status bar (hidden once the game starts), Start Draft button, Reset view, Next game,
   per-seat playmat and cube buttons (pickers are generated). No "your pick" prompt: the pack laid out
   in front of the picker, with its Draft buttons, says it already.

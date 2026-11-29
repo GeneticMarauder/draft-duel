@@ -86,6 +86,11 @@ one line, what you saw, where it matters, and the date if you know it.
 - Context menu items are lost when a card enters a deck.
 - Old saves and autosaves keep the script they were made with; test changes from a freshly built save.
 - `onLoad` runs before objects are ready; this mod waits 10 frames before laying out.
+- Lua's `JSON.decode` is very slow, about 12 KB/s, and the whole game stops while it runs (2026-11-28, v14.2.2:
+  16 s for a 198 KB set deck, 4 s for the 98 KB token header at every load; Start Draft on Star Trek froze the
+  game for most of a minute, "not responding" in Windows). Never decode anything big: embed card data as
+  JSON strings handed straight to `spawnObjectJSON` (TTS parses those natively, instantly), and anything the
+  script must read as Lua table constructors. The tests fail any script decode over 20 KB (`DECODE_LIMIT`).
 
 ## UI
 

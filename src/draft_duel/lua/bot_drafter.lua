@@ -13,6 +13,15 @@
 -- the same card. If nothing in the pack scores, it takes any card at random.
 -- Colors are strings of WUBRG letters ("" = colorless), from the cards' GMNotes.
 --
+-- A Magic set ranked from 17lands (its cards' GMNotes carry "pick", the card's
+-- place in the set's stack rank: 1 = best, near 0 = worst; see ratings.py)
+-- is drafted by the stack instead: a CPU takes the card worth most, worth being
+-- its pick score times a color factor (RANKED; picks 1-2 ignore colors, so it
+-- opens on the best card in the pack):
+--   on-color 1, colorless 0.8, off-color but colors open 0.6, off-color 0.2
+-- so it stays in its lane but still takes a bomb over an on-color filler.
+-- Ties go at random. A pack with no scored card falls back to the weights above.
+--
 -- Before any of that, a bot never passes the Power Nine, Sol Ring or Mana Crypt
 -- (MUST_TAKE, best first): if its pack holds one it takes it, even on picks 1-2,
 -- and only passes one when the pack holds two (it takes the better). The card
@@ -40,6 +49,7 @@ BotDrafter.TARGET_COLORS = 2
 BotDrafter.ON_COLOR = 3
 BotDrafter.COLORLESS = 2
 BotDrafter.OPEN = 1
+BotDrafter.RANKED = { [3] = 1, [2] = 0.8, [1] = 0.6, [0] = 0.2 } -- color weight -> factor on a pick score
 
 local ORDER = "WUBRG"
 
@@ -94,10 +104,31 @@ function BotDrafter.weight(botColors, pickNumber, cardColors)
   return 0
 end
 
+-- What a card with pick score pick (17lands stack rank, nil = unranked) and
+-- colors cardColors is worth to a CPU following botColors on its pickNumber-th pick.
+function BotDrafter.value(botColors, pickNumber, cardColors, pick)
+  if pick == nil then return 0 end
+  if pickNumber <= BotDrafter.RANDOM_PICKS then return pick end
+  return pick * BotDrafter.RANKED[BotDrafter.weight(botColors, pickNumber, cardColors)]
+end
+
 -- Index of the card to take. cards: { colorString, ... } (the pack, in order);
+-- picks: { pickScore or false, ... } for a ranked set (nil otherwise);
 -- random(n) returns 1..n (math.random in game, a fixed sequence in tests).
-function BotDrafter.choose(botColors, pickNumber, cards, random)
+function BotDrafter.choose(botColors, pickNumber, cards, random, picks)
   random = random or math.random
+  if picks then
+    local best, ties = 0, {}
+    for i, colors in ipairs(cards) do
+      local v = BotDrafter.value(botColors, pickNumber, colors, picks[i] or nil)
+      if v > best then
+        best, ties = v, { i }
+      elseif v == best and v > 0 then
+        ties[#ties + 1] = i
+      end
+    end
+    if #ties > 0 then return ties[#ties == 1 and 1 or random(#ties)] end
+  end
   local total = 0
   local weights = {}
   for i, colors in ipairs(cards) do

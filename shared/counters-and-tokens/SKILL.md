@@ -41,7 +41,7 @@ tokens are found and moved instead.
 
 In this repo: tokens are curated in `src/draft_duel/data/tokens.csv`
 (one row per token, "Made by" lists cube card names), linked to card ids by
-`tokens.match_makers`, rendered onto token sheets and embedded as `TOKENS_JSON`.
+`tokens.match_makers`, rendered onto token sheets and embedded as `TOKEN_CARDS` / `TOKEN_MAKERS`.
 `createToken` places tokens with `tokenSpot` (free-space search). To add a token:
 [`knowledge/prompts/add-token.md`](../../knowledge/prompts/add-token.md).
 

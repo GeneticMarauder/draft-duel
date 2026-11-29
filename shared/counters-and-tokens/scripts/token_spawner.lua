@@ -5,7 +5,7 @@ Purpose  : Let cards create tokens from their right-click menu: a maker-id -> to
 Attach   : Global
 API      : addContextMenuItem, clearContextMenu, spawnObjectData, getGMNotes, getObjects,
            setPosition, setRotation, onObjectSpawn, onObjectLeaveContainer, onLoad, JSON
-Verified : in-game (condensed from draft-duel's TOKENS_JSON / addPlayMenu / createToken)
+Verified : in-game (condensed from draft-duel's TOKEN_CARDS / addPlayMenu / createToken)
 Use      :
   1. Fill TOKENS.tokens (label -> spawnObjectData data) and TOKENS.makers (card id -> labels).
      In a built mod, generate both in Python and embed them as a JSON string.

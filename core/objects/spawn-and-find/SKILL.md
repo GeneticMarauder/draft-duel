@@ -42,8 +42,9 @@ Both return the object immediately (still loading) and call `callback_function(o
 when it exists. To find objects: GUID for the ones you saved, tags for categories
 you own, GMNotes JSON for game data, `type` + name as a last resort.
 
-In this repo: tokens and basic lands are `spawnObjectData` from JSON the builder
-embeds (`TOKENS_JSON`, `BASIC_LANDS_JSON`); playmats are `spawnObject` +
+In this repo: tokens and set cards are `spawnObjectJSON` of card JSON the builder
+embeds (`TOKEN_CARDS`, `CUBE_CARDS`; never `JSON.decode` big data, it freezes TTS), basic lands
+`spawnObjectData` (`BASIC_LANDS_JSON`); playmats are `spawnObject` +
 `setCustomObject`; cards are identified by the `id` in their GMNotes
 ([`schemas/card-gmnotes.schema.json`](../../../schemas/card-gmnotes.schema.json)).
 

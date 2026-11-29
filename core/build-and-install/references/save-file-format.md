@@ -41,16 +41,22 @@ Python computes data, Lua reads it. The builder prepends globals to the Global s
 
 ```lua
 BASIC_LANDS_JSON = [==[ ...json... ]==]
-TOKENS_JSON = [==[ ...json... ]==]
+TOKEN_CARDS = { ["Treasure"] = [==[ ...card json... ]==], ... }
+TOKEN_MAKERS = { ["<card id>"] = { "Treasure" }, ... }
 MATS_JSON = [==[ ...json... ]==]
 CUBES_JSON = [==[ [{"key": "lsv", "name": "LSV Cube", "count": 515}, ...] ]==]
-CUBE_DECKS = { ["lsv"] = [==[ ...deck object json... ]==], ["vintage"] = [==[ ... ]==] }
+CUBE_DECKS = { ["lsv"] = [==[ ...the deck without its cards... ]==], ... }
+CUBE_CARDS = { ["lsv"] = { [==[ ...card json... ]==], ... }, ... }
+CUBE_INFOS = { ["lsv"] = { { ["id"] = "...", ["land"] = false, ["basic"] = false }, ... }, ... }
 ```
 
 `[==[ … ]==]` long strings need no escaping; `tts_save.lua_long_string` adds `=` signs until the
-text can't close the string early. The script decodes the small ones in `onLoad` with `JSON.decode`;
-`CUBE_DECKS` stay strings and go straight to `spawnObjectJSON` when players switch cubes, so a
-1–2 MB save loads without decoding the other cubes. Error line numbers
+text can't close the string early. The script decodes only the small ones in `onLoad` with
+`JSON.decode`, which is far too slow for anything big (see verified-behaviours). Card data stays JSON
+strings that go straight to `spawnObjectJSON`: `deckJson` joins `CUBE_DECKS[key]` and `CUBE_CARDS[key]`
+into the deck at Start Draft, `cardCopyJson` drops a card's GUIDs for a copy, and `CUBE_INFOS` /
+`TOKEN_MAKERS` are Lua tables the script reads without decoding (`tts_save.deck_headers`,
+`token_headers`). Error line numbers
 in TTS count these header lines.
 
 ## Caching

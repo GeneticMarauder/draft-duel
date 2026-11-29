@@ -27,6 +27,7 @@ class Card:
     rarity: str = ""   # Scryfall rarity (common, uncommon, rare, mythic); set boosters are built from it
     basic: bool = False  # a basic land
     token_ids: tuple[str, ...] = ()  # Scryfall ids of the tokens it makes (its "all_parts" tokens)
+    pick: float | None = None  # a set card's 17lands stack rank, 1 = best (ratings.py); CPU drafters follow it
 
 
 @dataclass(frozen=True)

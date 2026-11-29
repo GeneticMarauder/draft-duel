@@ -57,11 +57,14 @@ def deck_entry(sheet: Sheet, back_url: str) -> dict[str, Any]:
 def card_note(card: Card, basic: bool = False, booster: bool = False) -> str:
     """GMNotes payload the script reads: id, mana value, land and basic-land flags, and color identity
     (WUBRG letters; the eight-player save's CPU drafters follow it). A set's cards (``booster``) also
-    carry their rarity, and its basic lands are flagged basic: the script builds play boosters from them."""
+    carry their rarity, and its basic lands are flagged basic: the script builds play boosters from them;
+    a ranked set card carries ``pick``, its 17lands stack rank (1 = the set's best), for the CPU drafters."""
     note = {"id": card.scryfall_id, "cmc": card.cmc, "land": card.is_land, "basic": basic or (booster and card.basic),
             "colors": card.colors}
     if booster:
         note["rarity"] = card.rarity
+        if card.pick is not None:
+            note["pick"] = card.pick
     return json.dumps(note)
 
 
@@ -187,6 +190,70 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _lua_str(text: str) -> str:
+    """A short Lua string literal (a key, an id, a label): JSON's escapes are Lua's, bar \\u."""
+    out = json.dumps(text, ensure_ascii=False)
+    if "\\u" in out:
+        raise ValueError(f"no Lua escape for a control character in {text!r}")
+    return out
+
+
+def _lua_value(value: Any) -> str:
+    """Small JSON-like data as a Lua table constructor (MoonSharp compiles it; nothing is decoded)."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "nil"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return _lua_str(value)
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"[{_lua_str(k)}] = {_lua_value(v)}" for k, v in value.items()) + " }"
+    return "{ " + ", ".join(_lua_value(v) for v in value) + " }"
+
+
+CARD_INFO_KEYS = ("id", "rarity", "land", "basic")  # what the script indexes a deck's cards by
+
+
+def split_deck(deck: dict[str, Any]) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """A deck as the script holds it: the deck without its cards (JSON), each card's JSON, and each
+    card's GMNotes fields in ``CARD_INFO_KEYS``.
+
+    TTS's Lua ``JSON.decode`` is very slow (seen in TTS: 16 s for a 198 KB set, the game frozen), so
+    the script never decodes a deck: it joins the strings back into one for ``spawnObjectJSON`` and
+    spawns a card's copy from its own string, finding cards by the info tables."""
+    shell = {k: v for k, v in deck.items() if k != "ContainedObjects"}
+    cards = deck.get("ContainedObjects", [])
+    infos = []
+    for card in cards:
+        try:
+            note = json.loads(card.get("GMNotes") or "{}")
+        except ValueError:
+            note = {}
+        infos.append({k: note[k] for k in CARD_INFO_KEYS if isinstance(note, dict) and k in note})
+    return _json(shell), [_json(c) for c in cards], infos
+
+
+def deck_headers(cube_decks: dict[str, dict[str, Any]]) -> str:
+    """``CUBE_DECKS`` (key -> the deck without its cards, JSON), ``CUBE_CARDS`` (key -> each card's
+    JSON, in deck order) and ``CUBE_INFOS`` (key -> each card's id / rarity / land / basic)."""
+    parts = {key: split_deck(deck) for key, deck in cube_decks.items()}
+    shells = ", ".join(f"[{_lua_str(k)}] = {lua_long_string(s)}" for k, (s, _, _) in parts.items())
+    cards = ", ".join(f"[{_lua_str(k)}] = {{ {', '.join(lua_long_string(c) for c in cs)} }}"
+                      for k, (_, cs, _) in parts.items())
+    infos = ", ".join(f"[{_lua_str(k)}] = {_lua_value(i)}" for k, (_, _, i) in parts.items())
+    return f"CUBE_DECKS = {{ {shells} }}\nCUBE_CARDS = {{ {cards} }}\nCUBE_INFOS = {{ {infos} }}\n"
+
+
+def token_headers(tokens: dict[str, Any]) -> str:
+    """``TOKEN_CARDS`` (label -> the token's card JSON, spawned with ``spawnObjectJSON``) and
+    ``TOKEN_MAKERS`` (card id -> labels). Not one JSON header: decoding ~100 KB took ~4 s of every load."""
+    cards = ", ".join(f"[{_lua_str(label)}] = {lua_long_string(_json(data))}"
+                      for label, data in tokens.get("tokens", {}).items())
+    return f"TOKEN_CARDS = {{ {cards} }}\nTOKEN_MAKERS = {_lua_value(tokens.get('makers', {}))}\n"
+
+
 def global_lua(basic_lands: list[dict[str, Any]] | None = None,
                tokens: dict[str, Any] | None = None,
                mats: list[dict[str, str]] | None = None,
@@ -199,23 +266,21 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
     ``tokens`` is ``{"tokens": {label: card data}, "makers": {card id: [label, ...]}}``;
     ``mats`` is ``[{"name": ..., "url": ...}, ...]``; ``cubes`` is
     ``[{"key", "name", "count"}, ...]`` and ``cube_decks`` maps each key to its
-    deck's save data, which the script spawns (``spawnObjectJSON``) when players
-    switch cubes. The decks stay JSON strings so loading the save decodes nothing.
+    deck's save data, which the script spawns (``spawnObjectJSON``) at Start Draft
+    (:func:`deck_headers`). Nothing big is ever ``JSON.decode``d: it is far too slow in TTS.
     ``zones`` is the zone board (``zones.LAYOUT`` plus its image ``url``); without it
     the game has no board, only the default library spot. ``table`` gives the seats
     (``SEATS_JSON``, with the draft format for tables that have one); both rules engines and the CPU
     drafter are included and the seat count picks one.
     """
     pkg = resources.files("draft_duel") / "lua"
-    decks = ", ".join(f"[{json.dumps(key)}] = {lua_long_string(_json(deck))}"
-                      for key, deck in (cube_decks or {}).items())
     header = (f"BASIC_LANDS_JSON = {lua_long_string(_json(basic_lands or []))}\n"
-              f"TOKENS_JSON = {lua_long_string(_json(tokens or {'tokens': {}, 'makers': {}}))}\n"
-              f"MATS_JSON = {lua_long_string(_json(mats or []))}\n"
+              + token_headers(tokens or {"tokens": {}, "makers": {}})
+              + f"MATS_JSON = {lua_long_string(_json(mats or []))}\n"
               f"CUBES_JSON = {lua_long_string(_json(cubes or []))}\n"
               f"ZONES_JSON = {lua_long_string(_json(zones or {}))}\n"
               f"SEATS_JSON = {lua_long_string(_json(table.script_header()))}\n"
-              f"CUBE_DECKS = {{ {decks} }}\n")
+              + deck_headers(cube_decks or {}))
     return (header + (pkg / "draft_core.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "queue_draft.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "bot_drafter.lua").read_text(encoding="utf-8") + "\n"
@@ -384,5 +449,8 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
         "LuaScriptState": "",
         "XmlUI": global_xml(mats or [], cube_list, table.colors),
         "CustomUIAssets": ui_assets(mats or []),
-        "ObjectStates": merge_props([*_zones(table), decks[cubes[0].key]], props or []),
+        # No cube deck on the table: the script spawns the chosen one at Start Draft (table.lua
+        # spawnCube), so loading the save fetches no card sheets (a cube's 23 full-size sheets made
+        # TTS hang for a long time on load). Props never take a GUID a cube deck will use.
+        "ObjectStates": merge_props([*_zones(table)], props or [], reserved=list(decks.values())),
     }
