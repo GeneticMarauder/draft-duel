@@ -5,18 +5,21 @@ names in a row), three art stickers (pictures with no rules text), two ability s
 and two power/toughness stickers, each with a ticket cost (the sheet's oracle text:
 ``{TK}{TK} — Haste``, ``{TK}{TK} — 1/4``). In game a sticker goes on a card as a TTS
 decal (``Object.addDecal``), so it moves with the card; this module draws one PNG per
-sticker (the three art stickers share one: a crop of the sheet's art), and the script
-reads every sheet from the ``STICKERS`` header (:func:`sticker_header`).
+sticker (each art sticker cut out of the sheet's picture by its white outline,
+:func:`cut_art_stickers`), and the script reads every sheet from the ``STICKERS``
+header (:func:`sticker_header`).
 """
 
 from __future__ import annotations
 
 import re
 import textwrap
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from draft_duel.models import Card
 from draft_duel.sheets import save_hashed_png
@@ -26,7 +29,13 @@ NAME_SPLITS = {"Ancestral Hot Dog Minotaur": ("Ancestral", "Hot Dog", "Minotaur"
 ART_STICKERS = 3
 TICKET = "{TK}"
 # The art area of a sticker sheet, as fractions of the card image (left, top, right, bottom).
-ART_BOX = (0.06, 0.12, 0.94, 0.56)
+ART_BOX = (0.04, 0.115, 0.96, 0.565)
+# Cutting the art stickers out: a sticker's die-cut outline is pure white; the starry
+# background's nebulae are pale but tinted, so only near-grey pixels this bright count.
+CUT_SCALE = 2        # find outlines on a half-size copy (the shape walk is plain Python)
+CUT_WHITE = 232      # every channel above this...
+CUT_SPREAD = 22      # ...and channels this close together
+ART_SQUARE = 360     # each art sticker is centred on a transparent square this size
 
 NAME_SIZE = (420, 96)
 ABILITY_SIZE = (720, 200)
@@ -116,8 +125,77 @@ def _ticket(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], cost: int
     draw.text((cx, cy), str(cost), fill=(255, 255, 255, 255), font=_font(int((box[3] - box[1]) * 0.45)), anchor="mm")
 
 
+def _art_area(img: Image.Image) -> Image.Image:
+    w, h = img.size
+    return img.convert("RGB").crop((int(w * ART_BOX[0]), int(h * ART_BOX[1]), int(w * ART_BOX[2]), int(h * ART_BOX[3])))
+
+
+def cut_art_stickers(img: Image.Image, count: int = ART_STICKERS) -> list[Image.Image]:
+    """The art stickers on a sheet's picture, cut out by their white outlines (largest ``count``
+    shapes, in reading order), each RGBA with the background transparent. Fewer when a sheet's
+    outlines can't be told apart from its background (the caller fills in)."""
+    art = _art_area(img)
+    small = art.resize((art.width // CUT_SCALE, art.height // CUT_SCALE), Image.BILINEAR)
+    sw, sh = small.size
+    rgb = np.asarray(small, dtype=np.int16)
+    lo, hi = rgb.min(axis=2), rgb.max(axis=2)
+    white = Image.fromarray(((lo > CUT_WHITE) & (hi - lo < CUT_SPREAD)).astype(np.uint8) * 255)
+    white = white.filter(ImageFilter.MaxFilter(3))  # close small gaps in the outlines
+    wp = white.load()
+    # Everything reachable from the edge without crossing an outline is background.
+    outside = [[False] * sw for _ in range(sh)]
+    queue = deque((x, y) for x in range(sw) for y in (0, sh - 1))
+    queue.extend((x, y) for y in range(sh) for x in (0, sw - 1))
+    while queue:
+        x, y = queue.popleft()
+        if 0 <= x < sw and 0 <= y < sh and not outside[y][x] and wp[x, y] == 0:
+            outside[y][x] = True
+            queue.extend(((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)))
+    # The rest falls into shapes: each sticker (its outline and what it encloses), and specks.
+    seen = [[False] * sw for _ in range(sh)]
+    shapes: list[list[tuple[int, int]]] = []
+    for y0 in range(sh):
+        for x0 in range(sw):
+            if outside[y0][x0] or seen[y0][x0]:
+                continue
+            seen[y0][x0] = True
+            shape, queue = [], deque([(x0, y0)])
+            while queue:
+                x, y = queue.popleft()
+                shape.append((x, y))
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if 0 <= nx < sw and 0 <= ny < sh and not seen[ny][nx] and not outside[ny][nx]:
+                        seen[ny][nx] = True
+                        queue.append((nx, ny))
+            shapes.append(shape)
+    shapes = sorted(shapes, key=len, reverse=True)[:count]
+    shapes = [s for s in shapes if len(s) > sw * sh // 200]  # specks are no stickers
+    shapes.sort(key=lambda s: (min(y for _, y in s) // 20, min(x for x, _ in s)))  # reading order
+    pieces = []
+    for shape in shapes:
+        mask = Image.new("L", small.size, 0)
+        mp = mask.load()
+        for x, y in shape:
+            mp[x, y] = 255
+        mask = mask.resize(art.size, Image.BILINEAR).filter(ImageFilter.GaussianBlur(1))
+        piece = art.convert("RGBA")
+        piece.putalpha(mask)
+        pieces.append(piece.crop(mask.point(lambda v: 255 if v > 128 else 0).getbbox()))
+    return pieces
+
+
+def _square(piece: Image.Image) -> Image.Image:
+    """An art sticker centred on a transparent ``ART_SQUARE`` square (so decals and tokens keep its shape)."""
+    out = Image.new("RGBA", (ART_SQUARE, ART_SQUARE), (0, 0, 0, 0))
+    piece = piece.copy()
+    piece.thumbnail((ART_SQUARE - 8, ART_SQUARE - 8), Image.LANCZOS)
+    out.alpha_composite(piece, ((ART_SQUARE - piece.width) // 2, (ART_SQUARE - piece.height) // 2))
+    return out
+
+
 def render_sticker(sticker: Sticker, art: Image.Image | None = None) -> Image.Image:
-    """The decal image of one sticker (transparent corners)."""
+    """The decal image of one sticker (transparent corners). For an art sticker ``art`` is either its
+    cut-out (:func:`cut_art_stickers`, centred on a square) or, failing that, the sheet's whole picture."""
     if sticker.kind == "name":
         img, draw = _label(NAME_SIZE, NAME_FILL)
         body, font = _fit(draw, sticker.text, NAME_SIZE[0] - 40, NAME_SIZE[1] - 24, 64)
@@ -135,6 +213,8 @@ def render_sticker(sticker: Sticker, art: Image.Image | None = None) -> Image.Im
         body, font = _fit(draw, text, ABILITY_SIZE[0] - 120, ABILITY_SIZE[1] - 30, 48, wrap=True)
         draw.multiline_text((100, ABILITY_SIZE[1] / 2), body, fill=INK, font=font, anchor="lm", spacing=4)
         return img
+    if sticker.kind == "art" and art is not None and art.mode == "RGBA" and art.size != ART_SIZE:
+        return _square(art)
     if sticker.kind == "art":
         img = Image.new("RGBA", ART_SIZE, (0, 0, 0, 0))
         if art is not None:
@@ -154,18 +234,21 @@ def render_sticker(sticker: Sticker, art: Image.Image | None = None) -> Image.Im
 
 def render_sheets(cards: list[Card], images: dict[str, Path], out_dir: Path) -> list[tuple[StickerSheet, list[str]]]:
     """Every sticker sheet among ``cards`` with the file names of its stickers' decals (one per sticker,
-    in sheet order; the art stickers share one image). Files are content-hashed PNGs in ``out_dir``."""
+    in sheet order; each art sticker cut out of the sheet's picture, or the whole picture for one that
+    couldn't be). Files are content-hashed PNGs in ``out_dir``."""
     out = []
     for i, card in enumerate((c for c in cards if c.slot == "sticker"), 1):
         sheet = parse_sheet(card)
         with Image.open(images[card.front.image_url]) as art:
             art.load()
+            cut = cut_art_stickers(art)
             files: list[str] = []
-            art_file = None
+            arts = 0
             for k, sticker in enumerate(sheet.stickers, 1):
                 if sticker.kind == "art":
-                    art_file = art_file or save_hashed_png(render_sticker(sticker, art), out_dir, f"sticker{i:02d}art")
-                    files.append(art_file)
+                    piece = cut[arts] if arts < len(cut) else art
+                    arts += 1
+                    files.append(save_hashed_png(render_sticker(sticker, piece), out_dir, f"sticker{i:02d}art{arts}"))
                 else:
                     files.append(save_hashed_png(render_sticker(sticker), out_dir, f"sticker{i:02d}-{k:02d}"))
         out.append((sheet, files))

@@ -33,6 +33,17 @@
       }
     },
     {
+      "title": "Peeled sticker (Unfinity, a Custom_Token)",
+      "type": "object",
+      "required": ["peel", "k", "j"],
+      "additionalProperties": false,
+      "properties": {
+        "peel": { "type": "string", "description": "Owner color." },
+        "k": { "type": "integer", "minimum": 1, "description": "Which of the owner's game sheets (stickerSheets[owner][k])." },
+        "j": { "type": "integer", "minimum": 1, "description": "Which sticker on that sheet (STICKERS[sheet][j])." }
+      }
+    },
+    {
       "title": "Token",
       "type": "object",
       "required": ["token"],

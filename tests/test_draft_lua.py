@@ -2531,6 +2531,14 @@ def _unf_game(lua: LuaRuntime):
     return g
 
 
+def _all_sheets(lua: LuaRuntime, g) -> None:
+    """Both seats' sticker decks: all three test sheets (each game then uses them all)."""
+    for color in ("White", "Blue"):
+        g.stickerDeck[color] = lua.table_from(["Sheet 1", "Sheet 2", "Sheet 3"])
+    g.startStickerBuilding()
+    g.Mock.flush()
+
+
 def _notes(o) -> dict:
     try:
         return json.loads(o.notes or "{}")
@@ -2548,8 +2556,15 @@ def test_unfinity_draft_keeps_sticker_sheets_and_splits_off_the_attraction_deck(
     mine = [o for o in _deck_cards(g) if g.seatAt(o.pos) == "White"]
     attractions = [o for o in mine if _notes(o).get("slot") == "attraction"]
     assert len(mine) == 42 and len(attractions) >= 3, "two Attractions a pack"
-    assert not any(_notes(o).get("slot") == "sticker" for o in g.Mock.objects.values()
-                   if o.kind == "Card"), "sticker sheets are never drafted"
+    assert not any(_notes(o).get("slot") == "sticker" for o in _deck_cards(g)), "sticker sheets are never drafted"
+    # Deck building: the sheets White opened lie in its sticker deck row; the others in the pile beside it.
+    opened = {g.stickerSheetName(i) for i in _lua_list(g.stickerSheets.White)}
+    pile, row = g.stickerBuildObjects("White")
+    assert sorted(o.name for o in _lua_list(row)) == sorted(opened) == sorted(_lua_list(g.stickerDeck.White))
+    assert all(o.rot.z == 0 for o in _lua_list(row)), "face up"
+    if len(opened) < 3:
+        assert pile is not None and pile.name == "White sticker sheets" and len(pile.cards) == 3 - len(opened)
+    _all_sheets(lua, g)
 
     g.onReadyClicked(g.Player.White)
     g.Mock.flush()
@@ -2588,10 +2603,14 @@ def test_stickers_cost_tickets_go_on_as_decals_and_come_back_on_next_game() -> N
 
     lua = make_lua(with_table=True, table=EIGHT)
     g = _unf_game(lua)
+    _all_sheets(lua, g)
     g.MIN_DECK = 30
     g.onReadyClicked(g.Player.White)
     g.onReadyClicked(g.Player.Blue)
     g.Mock.flush()
+    pile, row = g.stickerBuildObjects("White")
+    assert pile is None, "Ready clears the sheets pile away"
+    assert sorted(o.guid for o in _lua_list(row)) == sorted(_lua_list(g.stickerObjs.White)),         "the row now holds only this game's three sheets"
     card = next(o for o in _lua_list(g.Player.White.getHandObjects()) if _notes(o).get("id"))
     card.setPosition(lua.table(x=card.pos.x, y=1, z=-8))  # onto White's battlefield
     g.addPlayMenu(card)
@@ -2620,10 +2639,86 @@ def test_stickers_cost_tickets_go_on_as_decals_and_come_back_on_next_game() -> N
     g.Mock.flush()
     assert len(_lua_list(card.decals)) == 0 and "sticker" not in card.description
     assert g.ticketsCounter("White") is None
-    assert not [o for o in g.Mock.objects.values() if o.kind == "Card" and _notes(o).get("slot") == "sticker"], \
-        "the sheets leave with the game"
+    assert g.stickerObjs.White is None, "the game's sheets leave with the game"
+    pile, row = g.stickerBuildObjects("White")
+    assert sorted(o.name for o in _lua_list(row)) == ["Sheet 1", "Sheet 2", "Sheet 3"], "the sticker deck is back"
     saved = json.loads(g.onSave())
-    assert len(saved["un"]["sheets"]["White"]) == 3, "the sheets are White's for the next game"
+    assert saved["un"]["deck"]["White"] == ["Sheet 1", "Sheet 2", "Sheet 3"]
+
+
+def test_sticker_deck_row_follows_the_sheets_dragged_out_and_a_game_uses_three_at_random() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = _unf_game(lua)
+    _all_sheets(lua, g)
+    _, row = g.stickerBuildObjects("White")
+    leaving = _lua_list(row)[0]
+    pu, pd = g.unSpot("White", 1)
+    leaving.setPosition(g.seatPoint("White", pu, pd, 2))  # dragged back onto the pile
+    g.onObjectDrop("White", leaving)
+    g.Mock.flush()
+    assert len(_lua_list(g.stickerDeck.White)) == 2 and leaving.name not in _lua_list(g.stickerDeck.White)
+    _, row = g.stickerBuildObjects("White")
+    spots = sorted(round(o.pos.x, 1) for o in _lua_list(row))
+    assert len(spots) == 2 and spots[1] - spots[0] > 2, "the row closes up, a sheet apart"
+    assert g.stickerMayEnter(lua.table(getName=lambda: "White sticker sheets"), leaving) is True
+    assert g.stickerMayEnter(lua.table(getName=lambda: "Sheet 2"), leaving) is False, "sheets don't merge in the row"
+
+    # Out of the pile's Search window (no onObjectDrop in TTS): held, then let go in the row.
+    leaving.setPosition(g.seatPoint("White", 0, pd, 2))
+    leaving.held_by_color = "White"
+    g.onObjectLeaveContainer(lua.table(getName=lambda: "White sticker sheets"), leaving)
+    assert len(_lua_list(g.stickerDeck.White)) == 2, "not while it is still held"
+    leaving.held_by_color = None
+    g.Mock.flush()
+    assert len(_lua_list(g.stickerDeck.White)) == 3 and leaving.name in _lua_list(g.stickerDeck.White)
+
+    g.stickerDeck.White = lua.table_from(["Sheet 1", "Sheet 2", "Sheet 3", "Sheet 1"])  # four: three at random
+    g.chooseGameSheets("White")
+    assert len(_lua_list(g.stickerSheets.White)) == 3
+    assert any("3 at random from 4" in m for m in _lua_list(g.Mock.messages))
+
+
+def test_peeling_a_sticker_off_its_sheet_and_dropping_it_on_a_card() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = _unf_game(lua)
+    _all_sheets(lua, g)
+    g.MIN_DECK = 30
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    sheet = g.getObjectFromGUID(g.stickerObjs.White[1])
+    g.addPlayMenu(sheet)
+    labels = [m["label"] for m in _lua_list(sheet.menu)]
+    assert labels == ["Peel: Name: N" + labels[0][-1], "Peel: Art sticker 1", "Peel: [2] Haste", "Peel: [3] P/T 5/3"]
+    g.peelSticker("Blue", "White", 1, 3)
+    assert any("Those are White's stickers" in m for m in _lua_list(g.Mock.messages))
+    g.peelSticker("White", "White", 1, 3)
+    g.Mock.flush()
+    (token,) = [o for o in g.Mock.objects.values() if _notes(o).get("peel") == "White"]
+    assert token.custom["image"] == "u/h" and token.name == "Sticker: Haste"
+    assert "Peel: [2] Haste" not in [m["label"] for m in _lua_list(sheet.menu)], "a peeled sticker is off the sheet"
+    assert [m["label"] for m in _lua_list(token.menu)] == ["Put back on the sheet"]
+
+    card = next(o for o in _lua_list(g.Player.White.getHandObjects()) if _notes(o).get("id"))
+    card.setPosition(lua.table(x=card.pos.x, y=1, z=-8))
+    token.setPosition(lua.table(x=card.pos.x + 0.3, y=1.5, z=-8.4))
+    g.onObjectDrop("White", token)
+    assert len(_lua_list(card.decals)) == 0 and token.guid in g.Mock.objects, "2 tickets short: it stays a token"
+    g.ticketsCounter("White").Counter.setValue(2)
+    g.onObjectDrop("White", token)
+    assert [_to_py(d)["url"] for d in _lua_list(card.decals)] == ["u/h"] and token.guid not in g.Mock.objects
+    assert g.ticketCount("White") == 0
+
+    g.peelSticker("White", "White", 1, 1)
+    g.Mock.flush()
+    (token,) = [o for o in g.Mock.objects.values() if _notes(o).get("peel") == "White"]
+    token.menu[1]["fn"]("White")  # Put back on the sheet
+    assert token.guid not in g.Mock.objects
+    assert any(m["label"].startswith("Peel: Name:") for m in _lua_list(sheet.menu)), "it is back on the sheet"
 
 
 def _ust_deck() -> dict:

@@ -998,3 +998,28 @@ def test_contraption_strip_is_drawn_and_reaches_the_eight_player_zones() -> None
     assert {"assemble", "crank", "open", "visit"} <= set(layout["buttons"])
     four_zones = re.search(r"^ZONES_JSON = .*$", four["LuaScript"], re.MULTILINE).group(0)
     assert "sprockets" not in four_zones, "only the 8P save has Un-sets"
+
+
+def test_each_art_sticker_is_cut_out_of_the_sheet_by_its_white_outline() -> None:
+    from PIL import ImageDraw
+
+    from draft_duel.stickers import ART_BOX, ART_SQUARE, Sticker, cut_art_stickers, render_sticker
+
+    sheet = Image.new("RGB", (672, 936), (40, 30, 90))  # a dark starry sky...
+    draw = ImageDraw.Draw(sheet)
+    draw.ellipse((200, 160, 230, 190), fill=(220, 215, 240))  # ...with a pale nebula that is no sticker
+    x0, y0 = int(672 * ART_BOX[0]), int(936 * ART_BOX[1])
+    blobs = [((x0 + 60, y0 + 40, x0 + 200, y0 + 150), (200, 30, 30)),     # top left: red
+             ((x0 + 380, y0 + 60, x0 + 560, y0 + 170), (30, 160, 40)),    # top right: green
+             ((x0 + 200, y0 + 250, x0 + 330, y0 + 390), (240, 200, 30))]  # lower middle: yellow
+    for (a, b, c, d), fill in blobs:
+        draw.rounded_rectangle((a, b, c, d), radius=30, fill=(255, 255, 255))  # the die-cut white outline
+        draw.rounded_rectangle((a + 10, b + 10, c - 10, d - 10), radius=24, fill=fill)
+    pieces = cut_art_stickers(sheet)
+    assert len(pieces) == 3, "three stickers, not the nebula"
+    middles = [p.getpixel((p.width // 2, p.height // 2))[:3] for p in pieces]
+    assert middles == [(200, 30, 30), (30, 160, 40), (240, 200, 30)], "each one alone, in reading order"
+    assert all(p.getpixel((0, 0))[3] < 128 for p in pieces), "rounded corners: transparent outside the outline"
+    assert abs(pieces[0].width - 140) <= 6 and abs(pieces[0].height - 110) <= 6
+    square = render_sticker(Sticker("art"), pieces[1])
+    assert square.size == (ART_SQUARE, ART_SQUARE) and square.getpixel((ART_SQUARE // 2, ART_SQUARE // 2))[:3] == (30, 160, 40)

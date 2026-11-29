@@ -110,8 +110,12 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   Unfinity also loads its sticker sheets (`STICKER_SETS`: `sunf`) as cards with `slot` "sticker".
 - `stickers.py` — Unfinity's sticker sheets: `parse_sheet` (three name stickers from the card name, `NAME_SPLITS`
   for "Ancestral / Hot Dog / Minotaur"; three art; two ability and two P/T stickers from the `{TK}` lines),
-  `render_sheets` draws one decal PNG per sticker (names / abilities / P/T as labels with a ticket strip; the art
-  stickers share a crop of the sheet's art; `sheets/sticker??-*.png`, rendered in `cli.render_all`), and
+  `render_sheets` draws one decal PNG per sticker (names / abilities / P/T as labels with a ticket strip;
+  `sheets/sticker??-*.png`, rendered in `cli.render_all`); each art sticker is cut out of the sheet's picture by
+  its white die-cut outline (`cut_art_stickers`, numpy: near-grey pixels brighter than `CUT_WHITE` within
+  `CUT_SPREAD` are outline, the starry sky's pale nebulae are tinted and don't count; background = reachable from
+  the edge; the 3 largest remaining shapes in reading order; all 48 sheets give 3) and centred on a transparent
+  `ART_SQUARE` square (`sticker??art<n>-*.png`; the whole picture if a sheet ever gives fewer), and
   `sticker_header` → the 8P script's `STICKERS` (sheet name → kind, text, ticket cost, decal url).
 - `ratings.py` — 17lands stack ranks for the sets (`rank_set`, run on every set at build): `fetch_counts` asks
   17lands' `card_ratings/data` per `DRAFT_FORMATS` (Premier, Quick, Trad, Pick-Two) and sums each card's seen and
@@ -251,6 +255,18 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   P/T bottom right; `DECAL_TOP`, `DECAL_Y`) and lists it at the top of the card's description. "Remove
   stickers", entering a hand (`onObjectEnterZone`) or a pile (`onObjectEnterContainer`) take them off;
   `nextGame` → `clearUnGame` removes stickers, sheets and counters. `un` persists (`unState`).
+  **Peeling** (sheet first, beside the card-first picker): right-click one of your game sheets → "Peel: <sticker>"
+  (`addSheetMenu`, only unused ones) → `peelSticker` spawns a `Custom_Token` of the decal image (`PEEL_SCALE` by
+  kind, GMNotes `{peel, k, j}`, `peeled` marks it used) on the mat above the sheet; drop it on a card or token
+  (`peelDropped` via `unDropped` from `onObjectDrop`: `cardUnder`) and `applySticker` pays the tickets and sticks
+  it (too few tickets: it stays a token); "Put back on the sheet" (`unpeel`). **Sticker deck** (deck building,
+  `startStickerBuilding` from `startDeckBuilding`): below each mat a face-up "<color> sticker sheets" pile at
+  `unSpot(color, 1)` (`stickerPileJson`: the set's deck shell with the sheets not in the deck) and, to its left,
+  the sticker deck row (`stickerRowSpot`, `STICKER_ROW` side by side, then squeezed), at first the sheets the
+  seat opened (`stickerDeck`). Dropping a sheet re-lays the rows (`stickerSheetDropped` → `layoutStickerRow`);
+  a sheet only merges into a sticker pile while building (`stickerMayEnter` from `tryObjectEnterContainer`).
+  `readyUp` → `collectStickerDeck` reads the row and clears both away; `placeStickerSheets` → `chooseGameSheets`
+  takes 3 at random (all of a deck of 3 or fewer) and names them when there were more.
   **Contraptions** (Unstable, § Contraptions; rules from Scryfall's rulings): a seat with a Contraption deck gets a
   locked strip below its mat (`placeSprocketStrip`, image `zones.render_sprockets` → `ZONES_JSON.sprockets`, 8P
   only) with four lanes at `laneSpot(color, lane)` = `unSpot(color, 5 - lane)`: scrapyard (0), sprockets 1-3, then

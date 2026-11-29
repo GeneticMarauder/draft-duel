@@ -56,6 +56,11 @@ one line, what you saw, where it matters, and the date if you know it.
 - `onObjectEnterZone(zone, obj)` fires for a player's hand zone (`zone.type == "Hand"`) when a card is moved
   into the hand with `setPosition` (2026-11-29).
 - `highlightOn(color, seconds)` draws a clear outline round a card on the table (2026-11-29).
+- A `Custom_Token` is about 1.8 table units tall per 1 of scale whatever its image's pixel size, and as wide
+  as the image's aspect makes it: a 420x96 sticker at scale 0.32 was 2.46 x 0.53, a 360x360 one at 0.12 was
+  0.27 x 0.23 (2026-11-29).
+- A card dragged out of a deck's Search window fires `onObjectLeaveContainer` but no `onObjectDrop` when it
+  is let go: watch `held_by_color` / `resting` to know when it has landed (2026-11-29).
 - A card moved with `setPosition` from `onObjectDrop` keeps the speed it was released with: a Contraption
   dragged onto a graveyard and sent to a spot just below the mat slid on into the hand zone and was taken
   into the hand. Zero `setVelocity` / `setAngularVelocity` and move it a frame after the drop (2026-11-29).

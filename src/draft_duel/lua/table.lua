@@ -779,6 +779,7 @@ function startDeckBuilding(forceMain)
     layoutDeck(color, forceMain)
     frameCamera(color)
   end
+  startStickerBuilding() -- Unfinity: each seat's sticker deck row and sheets pile (unsets.lua)
   updateUI()
 end
 
@@ -878,6 +879,7 @@ function readyUp(color)
     return
   end
   ready[color] = true
+  collectStickerDeck(color) -- Unfinity: the sticker deck row is read and cleared (unsets.lua)
   -- Who owns what, so Next game can bring every card back to the right player.
   -- mainIds / sideIds (card ids from GMNotes) and the names run alongside the GUID lists, so a
   -- card TTS gave a new GUID is still recognised and a lost one can be restored (recoverOwned).
@@ -1002,11 +1004,12 @@ end
 -- "Open a booster" on Booster Tutor and, on every drafted card, "Put on bottom
 -- of library" (mulligans, tuck effects). Calling it again replaces them.
 function addPlayMenu(obj)
-  if obj == nil or obj.type ~= "Card" or inBooster(obj) or inLook(obj) then return end
+  if obj == nil or inBooster(obj) or inLook(obj) then return end
+  if obj.type ~= "Card" and cardInfo(obj).peel == nil then return end -- (a peeled sticker is a token)
   local labels = tokensFor(obj)
   local tutor = obj.getName() == BOOSTER_TUTOR
   local drafted = isDeckCard(obj)
-  local sticky = stickerable(obj) -- (a token takes stickers too)
+  local sticky = stickerable(obj) or (playing and (isStickerSheet(obj) or cardInfo(obj).peel ~= nil))
   if labels == nil and not tutor and not drafted and not sticky then return end
   obj.clearContextMenu()
   for _, label in ipairs(labels or {}) do
@@ -1146,6 +1149,7 @@ end
 
 function onObjectLeaveContainer(container, obj)
   onObjectSpawn(obj)
+  stickerSheetLeft(container, obj) -- (a sheet out of the sticker pile: re-lay the row once it lands)
 end
 
 -- ---------------------------------------------------------------- booster tutor
@@ -2443,7 +2447,8 @@ end
 
 function onObjectDrop(color, obj)
   rehide(obj)
-  if playing and contraptionDropped(color, obj) then return end -- (a Contraption on a graveyard: the scrapyard)
+  if playing and unDropped(color, obj) then return end -- (Contraptions to the scrapyard, peeled stickers onto cards)
+  if building and stickerSheetDropped(color, obj) then return end -- (the sticker deck row re-lays itself)
   if not building or ready[color] or not inList(COLORS, color) or not isDeckCard(obj) then return end
   local sign = sideSign(color)
   local p = obj.getPosition()
@@ -2455,6 +2460,7 @@ end
 -- Cards dropped on each other must not merge into a pile while deck building
 -- (the cube in the middle still takes cards back).
 function tryObjectEnterContainer(container, obj)
+  if isStickerSheet(obj) then return stickerMayEnter(container, obj) end
   if not isDeckCard(obj) then return true end
   -- A drafted card never goes into a bag: TTS deletes whatever enters an infinite bag (the
   -- EDH counter bags along the table's end), and an open corner black hole empties itself.
