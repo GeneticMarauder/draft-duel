@@ -16,7 +16,20 @@
         "basic": { "type": "boolean" },
         "colors": { "type": "string", "pattern": "^W?U?B?R?G?$", "description": "Color identity in WUBRG order (\"\" = colorless); CPU drafters follow it." },
         "rarity": { "enum": ["common", "uncommon", "rare", "mythic", "special", "bonus"], "description": "Only on a Magic set's cards (8P play boosters): booster.lua builds packs by it." },
-        "pick": { "type": "number", "minimum": 0, "maximum": 1, "description": "Only on a ranked Magic set's cards (not basics): the card's 17lands stack rank, 1 = the set's best (ratings.py). CPU drafters take the card worth most (bot_drafter.lua)." }
+        "pick": { "type": "number", "minimum": 0, "maximum": 1, "description": "Only on a ranked Magic set's cards (not basics): the card's 17lands stack rank, 1 = the set's best (ratings.py). CPU drafters take the card worth most (bot_drafter.lua)." },
+        "slot": { "enum": ["contraption", "attraction"], "description": "Un-sets: a card with a booster slot and a deck of its own (Unstable's Contraptions, Unfinity's Attractions; sets.slot_of). Ready to play gathers them into that deck (unsets.lua)." },
+        "group": { "type": "integer", "minimum": 1, "description": "Un-sets: lettered variants of one booster card share a group (sets.variant_groups); a booster draws the card once, then one variant." },
+        "lights": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 6 }, "description": "An Attraction's lit-up numbers (Scryfall attraction_lights): Visit glows it on a matching d6 roll." }
+      }
+    },
+    {
+      "title": "Sticker sheet (Unfinity)",
+      "type": "object",
+      "required": ["slot", "sheet"],
+      "additionalProperties": false,
+      "properties": {
+        "slot": { "const": "sticker" },
+        "sheet": { "type": "string", "description": "The sheet's card name, a key of the STICKERS header. No id: never drafted, never in the deck editor." }
       }
     },
     {

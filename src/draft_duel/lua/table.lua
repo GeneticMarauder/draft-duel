@@ -425,7 +425,8 @@ end
 -- copies spawned from the set's card JSON (see § cubes, setCards, cardCopyJson).
 local function dealTo(color, count, packId)
   local set = boosterSet() and setCards() or nil
-  local opened = set and Booster.open(set.pools, math.random, boosterSet().kind) or nil
+  local opened = set and Booster.open(set.pools, math.random, boosterSet().kind, boosterSet().slots) or nil
+  if set then gainStickerSheet(color, set.pools) end -- (Unfinity: each pack opened holds a sticker sheet)
   for i = 1, count do
     local at = isCpuSeat(color) and stashPosition(color, i) or seatPoint(color, 0, PACK_ROW_Z, L.tableY + 2 + i * 0.2)
     local rotation = { x = 0, y = isCpuSeat(color) and 0 or seatYaw(color), z = 180 }
@@ -815,7 +816,7 @@ local function gatherPile(color, cards, u, d, kind)
     o.use_gravity = true
     o.setScale({ x = 1, y = 1, z = 1 })
     o.setRotation({ x = 0, y = seatYaw(color), z = 180 })
-    if kind == "library" then o.setInvisibleTo({}) else o.setInvisibleTo(othersThan(color)) end
+    if kind == "sideboard" then o.setInvisibleTo(othersThan(color)) else o.setInvisibleTo({}) end
     o.setPosition({ x = pos.x, y = pos.y + k * 0.05, z = pos.z })
   end
   local guids = {}
@@ -868,8 +869,12 @@ function readyUp(color)
   if not building or ready[color] or L == nil then return end
   layoutDeck(color, false)
   local main, side = sideCards(color)
-  if #main < MIN_DECK and not bots[color] then
-    say(color, "Your deck has " .. #main .. " cards; a limited deck needs at least " .. MIN_DECK .. ".")
+  -- Attractions / Contraptions go in decks of their own and don't count toward the 40 (unsets.lua).
+  local deck, extra = splitExtraDecks(color, main)
+  if #deck < MIN_DECK and not bots[color] then
+    local note = #deck < #main and " (not counting Attractions or Contraptions)" or ""
+    say(color, "Your deck has " .. #deck .. " cards" .. note .. "; a limited deck needs at least " .. MIN_DECK .. ".")
+    extraDecks[color] = nil
     return
   end
   ready[color] = true
@@ -885,7 +890,8 @@ function readyUp(color)
     end
   end
   placeBoard(color) -- before the library lands in its slot
-  gatherPile(color, main, LIBRARY_U, LIBRARY_D, "library")
+  gatherPile(color, deck, LIBRARY_U, LIBRARY_D, "library")
+  gatherExtraDecks(color, extra)
   if #side > 0 then gatherPile(color, side, SIDEBOARD_U, SIDEBOARD_D, "sideboard") end
   broadcastToAll(color .. " is ready to play.", { 0.6, 0.85, 1 })
   -- Bot seats ready up with whatever is in their deck.
@@ -952,6 +958,14 @@ function startGame()
     })
     frameCamera(color)
   end
+  placeStickerSheets() -- Unfinity: each player's sticker sheets and Tickets counter
+  startContraptions() -- Unstable: CRANK! counters on sprocket 3
+  for _, color in ipairs(PLAY) do
+    for kind in pairs(extraDecks[color] or {}) do
+      local pile = findExtraDeck(color, kind)
+      if pile and pile.type == "Deck" then pile.shuffle() end
+    end
+  end
   broadcastToAll("Game on! " .. firstPlayer .. " goes first. Libraries are shuffled and you have drawn 7.",
     { 0.5, 1, 0.5 })
   addPlayMenus()
@@ -992,7 +1006,8 @@ function addPlayMenu(obj)
   local labels = tokensFor(obj)
   local tutor = obj.getName() == BOOSTER_TUTOR
   local drafted = isDeckCard(obj)
-  if labels == nil and not tutor and not drafted then return end
+  local sticky = stickerable(obj) -- (a token takes stickers too)
+  if labels == nil and not tutor and not drafted and not sticky then return end
   obj.clearContextMenu()
   for _, label in ipairs(labels or {}) do
     obj.addContextMenuItem("Create " .. label, function(color) createToken(color, label, obj) end)
@@ -1000,9 +1015,10 @@ function addPlayMenu(obj)
   if tutor then
     obj.addContextMenuItem("Open a booster", function(color) openBooster(color) end)
   end
-  if drafted then
+  if drafted and cardInfo(obj).slot ~= "contraption" and cardInfo(obj).slot ~= "attraction" then
     obj.addContextMenuItem("Put on bottom of library", function(color) putOnBottom(color, obj) end)
   end
+  addUnMenus(obj) -- Un-sets: sprocket and sticker items (unsets.lua)
 end
 
 function addPlayMenus()
@@ -1121,6 +1137,7 @@ end
 
 -- Drawn, dealt and searched-for cards are new objects with no menu yet.
 function onObjectSpawn(obj)
+  cleanDecals(obj) -- (a card out of a pile may still carry its old sticker decals)
   if not playing then return end
   Wait.frames(function()
     if obj ~= nil then addPlayMenu(obj) end
@@ -1430,6 +1447,7 @@ function nextGame()
   firstPlayer = nil
   gameNumber = gameNumber + 1
   looks, mulligans, bottomOwed = {}, {}, {} -- (look cards are owned cards: routed below by GUID)
+  clearUnGame() -- stickers off every card, sticker sheets and Tickets counters away (unsets.lua)
   removeBoards() -- the sideboard columns need that edge of the table
   if booster then
     local open = {}
@@ -1559,9 +1577,10 @@ function addBoardButtons(board, color)
   board.clearButtons()
   for _, def in ipairs(BOARD_BUTTONS) do
     local btn = ZONES.buttons[def.key] -- (a save built before a button existed has no entry for it)
-    if btn then
+    if btn and (def.only == nil or def.only(color)) then -- (only: Un-set buttons for seats with that deck)
       local label = btn.label
       if def.key == "mulligan" and mulliganArmed[color] then label = "Confirm?" end
+      if def.labelFor then label = def.labelFor(color) or label end -- (Crank shows where the CRANK! counter is)
       board.createButton({
         click_function = def.click,
         function_owner = Global,
@@ -2424,6 +2443,7 @@ end
 
 function onObjectDrop(color, obj)
   rehide(obj)
+  if playing and contraptionDropped(color, obj) then return end -- (a Contraption on a graveyard: the scrapyard)
   if not building or ready[color] or not inList(COLORS, color) or not isDeckCard(obj) then return end
   local sign = sideSign(color)
   local p = obj.getPosition()
@@ -2535,6 +2555,14 @@ local function deckCensus(color)
       seen[lib.getGUID()] = true
     else
       census.foreign = 1
+    end
+  end
+  for _, pile in ipairs(unPiles(color)) do -- Attraction / Contraption deck, scrapyard: on its side of the table
+    for _, entry in ipairs(pile.getObjects()) do
+      if mine[entry.guid] and not seen[entry.guid] then
+        census.table = census.table + 1
+        seen[entry.guid] = true
+      end
     end
   end
   for _, o in ipairs(Player[color].getHandObjects() or {}) do
@@ -2755,6 +2783,7 @@ function onStartClicked(player)
     table.insert(Player[color].seated and seated or empty, color)
   end
   bots, botColors = {}, {}
+  restoreUnState(nil) -- no sticker sheets opened yet
   if DRAFT.order then
     -- The eight-player pod: only the players who sat down take part; CPUs fill
     -- every other place, with the players spread evenly round the pod.
@@ -2802,7 +2831,7 @@ function onSave()
                        ready = ready, piles = piles, playing = playing, firstPlayer = firstPlayer,
                        booster = booster, owned = owned, tutored = tutored, gameNumber = gameNumber,
                        mats = mats, cubeKey = cubeKey, cubeGuid = cubeGuid, boards = boards,
-                       looks = looks, mulligans = mulligans, bottomOwed = bottomOwed })
+                       looks = looks, mulligans = mulligans, bottomOwed = bottomOwed, un = unState() })
 end
 
 function onLoad(saved)
@@ -2839,6 +2868,7 @@ function onLoad(saved)
     looks = data.looks or {}
     mulligans = data.mulligans or {}
     bottomOwed = data.bottomOwed or {}
+    restoreUnState(data.un)
   else
     draft = newDraft(nil)
   end

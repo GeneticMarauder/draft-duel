@@ -17,6 +17,17 @@
 -- A "classic" pack (sets from before play boosters, such as Beta) is 15 cards:
 -- 1 rare (or mythic, as above), 3 uncommons and 11 commons; no land slot, so
 -- the set's basics never come in it.
+--
+-- A "slots" pack (the Un-sets) lists its slots: { { "rare", 1 }, { "common", 8 },
+-- { "contraption", 2 }, { "land", 1 }, ... }. "rare" is a rare or mythic as above,
+-- "land" a basic (common lands come in the common slots), "contraption" / "attraction" one of the cards with
+-- that slot (GMNotes slot), of a rarity weighted like a wildcard. Those cards only
+-- come in their own slot.
+--
+-- Variants: cards sharing a group (GMNotes group: Unstable's "3a".."3d", Unfinity's
+-- Attractions with different lights) are one booster card. Only the group's first
+-- card is in the pools; once drawn, one of the group is chosen at random.
+-- Sticker sheets (slot "sticker") are never in a pack: Booster.sticker draws one.
 
 Booster = {}
 
@@ -26,14 +37,38 @@ Booster.WILDCARD = { { "common", 42 }, { "uncommon", 42 }, { "rare", 14 }, { "my
 
 -- Pools of card indices by slot from infos (one { rarity, land, basic } per card, in deck order).
 function Booster.pools(infos)
-  local pools = { common = {}, uncommon = {}, rare = {}, mythic = {}, land = {}, all = {} }
+  local pools = { common = {}, uncommon = {}, rare = {}, mythic = {}, land = {}, all = {},
+                  contraption = {}, attraction = {}, sticker = {}, variants = {}, rarity = {},
+                  basic = {}, commonAll = {} } -- basic / commonAll: a "slots" pack's land and common slots
+  local firstOf = {} -- variant group -> its first card
   for i, info in ipairs(infos) do
-    table.insert(pools.all, i)
-    local landSlot = info.basic or (info.land and info.rarity == "common")
-    if landSlot then
-      table.insert(pools.land, i)
-    elseif pools[info.rarity] then
-      table.insert(pools[info.rarity], i)
+    local group = info.group
+    if group and group ~= 0 and firstOf[group] then
+      table.insert(pools.variants[firstOf[group]], i)
+    elseif info.slot == "sticker" then
+      table.insert(pools.sticker, i)
+    else
+      if group and group ~= 0 then
+        firstOf[group] = i
+        pools.variants[i] = { i }
+      end
+      pools.rarity[i] = info.rarity
+      local landSlot = info.basic or (info.land and info.rarity == "common")
+      if info.slot and pools[info.slot] then
+        table.insert(pools[info.slot], i) -- Contraptions / Attractions: only in their own slot
+      else
+        table.insert(pools.all, i)
+        if landSlot then
+          table.insert(pools.land, i)
+        elseif pools[info.rarity] then
+          table.insert(pools[info.rarity], i)
+        end
+        if info.basic then
+          table.insert(pools.basic, i)
+        elseif info.rarity == "common" then
+          table.insert(pools.commonAll, i) -- common lands too: an Un-set's land slot is a basic
+        end
+      end
     end
   end
   return pools
@@ -65,20 +100,66 @@ end
 
 Booster.CLASSIC_SIZE = 15
 
--- The card indices of one pack (kind "play", the default, or "classic"), rare first, land last.
-function Booster.open(pools, rng, kind)
+-- The cards of a slot pool (Contraptions, Attractions) of one rarity, weighted like a wildcard
+-- (the whole pool when it has none of that rarity).
+local function ofRarity(pools, pool, rng)
+  local rarity = weighted(Booster.WILDCARD, rng)
+  local out = {}
+  for _, i in ipairs(pool) do
+    if pools.rarity[i] == rarity then table.insert(out, i) end
+  end
+  return #out > 0 and out or pool
+end
+
+-- A variant group's first card stands for the group: one of its cards at random.
+local function variantOf(pools, i, rng)
+  local group = pools.variants and pools.variants[i]
+  if group == nil or #group < 2 then return i end
+  return group[rng(#group)]
+end
+
+-- The card indices of one pack (kind "play", the default, "classic", or "slots" with its
+-- slots list), rare first, land last.
+function Booster.open(pools, rng, kind, slots)
   local taken, pack = {}, {}
-  local function add(pool)
-    local i = draw(pool, taken, rng) or draw(pools.all, taken, rng)
+  local function add(pool, fallback)
+    local i = draw(pool, taken, rng) or draw(fallback or pools.all, taken, rng)
     if i then table.insert(pack, i) end
   end
-  local rare = pools.rare
-  if #pools.mythic > 0 and (#rare == 0 or rng(Booster.MYTHIC_CHANCE) == 1) then rare = pools.mythic end
-  add(rare)
+  local function addRare()
+    local rare = pools.rare
+    if #pools.mythic > 0 and (#rare == 0 or rng(Booster.MYTHIC_CHANCE) == 1) then rare = pools.mythic end
+    add(rare)
+  end
+  local function finish()
+    for k, i in ipairs(pack) do pack[k] = variantOf(pools, i, rng) end
+    return pack
+  end
+  if kind == "slots" and slots then
+    for _, slot in ipairs(slots) do
+      local name, count = slot[1], slot[2] or 1
+      for _ = 1, count do
+        if name == "rare" then
+          addRare()
+        elseif name == "land" then
+          add(#pools.basic > 0 and pools.basic or pools.land)
+        elseif name == "common" then
+          add(pools.commonAll)
+        elseif name == "contraption" or name == "attraction" then
+          local pool = pools[name] or {}
+          add(#pool > 0 and ofRarity(pools, pool, rng) or pools.common, #pool > 0 and pool or nil)
+        else
+          add(pools[name] or pools.common)
+        end
+      end
+    end
+    return finish()
+  end
+  addRare()
   if kind == "classic" then
     for _ = 1, 3 do add(pools.uncommon) end
     for _ = 1, 11 do add(pools.common) end
-    return pack
+    return finish()
   end
   for _ = 1, 2 do
     local rarity = weighted(Booster.WILDCARD, rng)
@@ -87,5 +168,11 @@ function Booster.open(pools, rng, kind)
   for _ = 1, 3 do add(pools.uncommon) end
   for _ = 1, 7 do add(pools.common) end
   add(#pools.land > 0 and pools.land or pools.common)
-  return pack
+  return finish()
+end
+
+-- One sticker sheet's index (Unfinity: every pack holds one), or nil for a set without them.
+function Booster.sticker(pools, rng)
+  if pools.sticker == nil or #pools.sticker == 0 then return nil end
+  return pools.sticker[rng(#pools.sticker)]
 end

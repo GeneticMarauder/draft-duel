@@ -41,7 +41,7 @@ def _cube_decks(save: dict) -> dict[str, dict]:
         infos = list(g.CUBE_INFOS[key].values())
         assert len(infos) == len(deck["ContainedObjects"])
         for card, info in zip(deck["ContainedObjects"], infos):
-            assert info["id"] == json.loads(card["GMNotes"])["id"], "CUBE_INFOS follows the cards"
+            assert info["id"] == json.loads(card["GMNotes"]).get("id"), "CUBE_INFOS follows the cards"
             assert next(iter(card)) == "GUID", "the script drops a copy's GUID by its place"
         decks[key] = deck
     return decks
@@ -780,7 +780,7 @@ def test_beta_and_older_sets_open_classic_boosters_and_sets_combine_on_the_comma
     assert pack_kind({"released_at": "1993-10-04"}) == "classic"
     assert pack_kind({"released_at": "2023-11-17"}) == "classic"
     assert pack_kind({"released_at": "2024-02-09"}) == pack_kind({"released_at": "2026-11-13"}) == "play"
-    assert DEFAULT_SETS == ("latest:3", "leb")
+    assert DEFAULT_SETS == ("latest:3", "leb", "un")
 
     class Client:
         def get(self, url: str):
@@ -897,3 +897,104 @@ def test_set_cards_are_stack_ranked_by_17lands_pick_rate() -> None:
 
     thin = {"Bomb": (40, 30), "Filler": (50, 5)}
     assert all(c.pick is None for c in ratings.rank_cards(cards, thin)), "too little data: no ranks"
+
+
+# ---------------------------------------------------------------- Un-sets
+
+def test_un_set_pool_keeps_lettered_variants_as_one_group_and_finds_contraptions() -> None:
+    from draft_duel.sets import UN_PACKS, UN_SETS, booster_pool, expand_un, slot_of, variant_groups
+
+    prints = [_print("1", "Elf"), _print("3a", "Amateur Auteur"), _print("3b", "Amateur Auteur"),
+              _print("3c", "Amateur Auteur"), _print("145a", "Curious Killbot"), _print("145b", "Delighted Killbot"),
+              _print("150", "Steamflogger", "common", "Artifact — Contraption"),
+              _print("200a", "Balloon Stand", "uncommon", "Artifact — Attraction"),
+              _print("200b", "Balloon Stand", "uncommon", "Artifact — Attraction"),
+              _print("107", "Goblin"), _print("107m", "Goblin"),  # a promo beside the booster print
+              _print("212", "Plains", "common", "Basic Land — Plains"), _print("12★", "Elf")]
+    main, basics = booster_pool(prints)
+    assert [p["collector_number"] for p in main] == ["1", "3a", "3b", "3c", "107", "145a", "145b", "150", "200a", "200b"]
+    assert variant_groups(main) == [0, 1, 1, 1, 0, 0, 0, 0, 2, 2], "the Killbots are four cards, not variants"
+    assert [slot_of(p) for p in main][-3:] == ["contraption", "attraction", "attraction"]
+    assert slot_of(_print("9", "Attraction Fan", type_line="Creature — Human")) == ""
+    assert [p["name"] for p in basics] == ["Plains"]
+    assert expand_un(["latest:3", "un", "leb"]) == ["latest:3", *UN_SETS, "leb"]
+    assert {k: sum(n for _, n in v) for k, v in UN_PACKS.items()} == {"ugl": 10, "unh": 15, "ust": 15, "und": 15,
+                                                                     "unf": 14}
+
+
+def test_sticker_sheet_parses_into_ten_stickers_and_renders_decals(tmp_path) -> None:
+    from draft_duel.stickers import ABILITY_SIZE, NAME_SIZE, parse_sheet, render_sticker, sticker_header
+
+    text = ("Stickers\n{TK}{TK} — Afflict 2 (Whenever this creature becomes blocked, defending player loses 2 life.)\n"
+            "{TK}{TK}{TK} — Flying\n{TK}{TK} — 1/4\n{TK}{TK}{TK}{TK}{TK} — 8/6")
+    card = Card("s1", Face("Ancestral Hot Dog Minotaur", text, "u/s1"), slot="sticker")
+    sheet = parse_sheet(card)
+    assert [(s.kind, s.text, s.cost) for s in sheet.stickers] == [
+        ("name", "Ancestral", 0), ("name", "Hot Dog", 0), ("name", "Minotaur", 0),
+        ("art", "", 0), ("art", "", 0), ("art", "", 0),
+        ("ability", "Afflict 2 (Whenever this creature becomes blocked, defending player loses 2 life.)", 2),
+        ("ability", "Flying", 3), ("pt", "1/4", 2), ("pt", "8/6", 5)]
+    assert render_sticker(sheet.stickers[0]).size == NAME_SIZE
+    ability = render_sticker(sheet.stickers[6])
+    assert ability.size == ABILITY_SIZE and ability.getpixel((0, 0))[3] == 0, "transparent corners"
+    art = render_sticker(sheet.stickers[3], Image.new("RGB", (672, 936), (10, 200, 10)))
+    assert art.getpixel((180, 130))[:3] == (10, 200, 10)
+    sheet.urls = [f"u/{i}" for i in range(10)]
+    header = sticker_header([sheet])
+    assert header["Ancestral Hot Dog Minotaur"][9] == {"kind": "pt", "text": "8/6", "cost": 5, "url": "u/9"}
+
+
+def test_un_set_save_entry_lists_its_slots_and_notes_carry_slot_group_lights_and_sheet() -> None:
+    import json
+    import re
+
+    from draft_duel.seats import EIGHT
+
+    lsv = _cards(3)
+    unf = [Card("a1", Face("Balloon Stand", "", "u/a1"), rarity="uncommon", slot="attraction", group=1, lights=(2, 6)),
+           Card("a2", Face("Balloon Stand", "", "u/a2"), rarity="uncommon", slot="attraction", group=1, lights=(3, 6)),
+           Card("p1", Face("Plains", "", "u/p1"), is_land=True, rarity="common", basic=True),
+           Card("s1", Face("Sheet One Two", "", "u/s1"), rarity="common", slot="sticker")]
+    fronts, backs = assign_slots(lsv + unf)
+    sheets = {s.sheet_id: Sheet(s.sheet_id, "x.jpg", "https://h/x.jpg") for s in fronts}
+    slots = (("rare", 1), ("uncommon", 3), ("common", 7), ("attraction", 2), ("land", 1))
+    unfinity = Cube("set-unf", "Unfinity", unf, booster=True, pack="slots", slots=slots)
+    save = build_save([Cube("lsv", "LSV Cube", lsv)], sheets, "https://h/back.jpg", table=EIGHT, sets=[unfinity],
+                      stickers={"Sheet One Two": [{"kind": "name", "text": "Sheet", "cost": 0, "url": "u/n"}]})
+    script = save["LuaScript"]
+    cubes = json.loads(re.search(r"^CUBES_JSON = \[==\[(.*)\]==\]$", script, re.MULTILINE).group(1))
+    assert cubes[-1] == {"key": "set-unf", "name": "Unfinity", "count": 4, "booster": True, "kind": "slots",
+                         "pack": 14, "slots": [list(s) for s in slots]}
+    notes = [json.loads(c["GMNotes"]) for c in _cube_decks(save)["set-unf"]["ContainedObjects"]]
+    assert notes[0]["slot"] == "attraction" and notes[0]["group"] == 1 and notes[0]["lights"] == [2, 6]
+    assert notes[3] == {"slot": "sticker", "sheet": "Sheet One Two"}, "a sticker sheet is no drafted card"
+    infos = _script_globals(save, "CUBE_INFOS").CUBE_INFOS["set-unf"]
+    assert infos[4]["sheet"] == "Sheet One Two" and infos[1]["group"] == 1
+    assert 'STICKERS = { ["Sheet One Two"]' in script and "function visitAttractions" in script
+    assert 'id="stickerPicker_White"' in save["XmlUI"] and 'id="stk_Blue_30"' in save["XmlUI"]
+    assert "Unfinity  (set: 14-card boosters)" in save["XmlUI"]
+
+
+def test_contraption_strip_is_drawn_and_reaches_the_eight_player_zones() -> None:
+    import json
+    import re
+
+    from draft_duel import zones
+    from draft_duel.seats import EIGHT, FOUR
+
+    img = zones.render_sprockets()
+    lanes = len(zones.SPROCKETS["lanes"])
+    assert img.size == (round(zones.SPROCKETS["lane_w"] * zones.SPROCKET_PX) * lanes,
+                        round(zones.SPROCKETS["h"] * zones.SPROCKET_PX))
+    lsv = _cards(2)
+    fronts, _ = assign_slots(lsv)
+    sheets = {s.sheet_id: Sheet(s.sheet_id, "x.jpg", "https://h/x.jpg") for s in fronts}
+    cube = Cube("lsv", "LSV Cube", lsv)
+    eight = build_save([cube], sheets, "https://h/back.jpg", zones_url="https://h/z.jpg", table=EIGHT,
+                       sprockets_url="https://h/sprockets.jpg")
+    four = build_save([cube], sheets, "https://h/back.jpg", zones_url="https://h/z.jpg", table=FOUR)
+    layout = json.loads(re.search(r"^ZONES_JSON = \[==\[(.*)\]==\]$", eight["LuaScript"], re.MULTILINE).group(1))
+    assert layout["sprockets"]["url"] == "https://h/sprockets.jpg" and layout["sprockets"]["lane_w"] == 2.6
+    assert {"assemble", "crank", "open", "visit"} <= set(layout["buttons"])
+    four_zones = re.search(r"^ZONES_JSON = .*$", four["LuaScript"], re.MULTILINE).group(0)
+    assert "sprockets" not in four_zones, "only the 8P save has Un-sets"

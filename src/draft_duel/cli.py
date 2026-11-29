@@ -24,13 +24,13 @@ import httpx
 
 from PIL import Image
 
-from draft_duel import playmats, props, tabletop, zones
+from draft_duel import playmats, props, stickers, tabletop, zones
 from draft_duel import sheets as sh
 from draft_duel.cubes import CUBES, DEFAULT_CUBES, load_cube, resolve
 from draft_duel.models import Card, Cube, Sheet, Token
 from draft_duel.seats import DUEL, EIGHT, FOUR
 from draft_duel.ratings import rank_set
-from draft_duel.sets import DEFAULT_SETS, latest_sets, load_set
+from draft_duel.sets import DEFAULT_SETS, expand_un, latest_sets, load_set
 from draft_duel.sources import (
     CARD_SWAPS,
     MAGIC_CARD_BACK,
@@ -95,6 +95,8 @@ class Rendered:
     table_url: str
     table_4p_url: str
     prop_token_urls: dict[str, str]
+    stickers: dict[str, list[dict[str, Any]]]  # sticker sheet name -> its stickers (stickers.sticker_header)
+    sprockets_url: str                          # Unstable's Contraption strip (zones.render_sprockets)
 
 
 def render_all(cards: list[Card], images: dict[str, Path], slug: str, branch: str,
@@ -138,7 +140,15 @@ def render_all(cards: list[Card], images: dict[str, Path], slug: str, branch: st
         written.add(filename)
         mats_4p.append({**mat, "name": name, "url": raw_url(slug, branch, filename)})
 
+    sticker_sheets = []
+    for sheet, files in stickers.render_sheets(cards, images, SHEETS_DIR):
+        written.update(files)
+        sheet.urls = [raw_url(slug, branch, f) for f in files]
+        sticker_sheets.append(sheet)
+
     zones_name = zones.render_all(SHEETS_DIR)
+    sprockets_name = zones.render_sprockets_file(SHEETS_DIR)
+    written.add(sprockets_name)
     table_name = tabletop.render_all(SHEETS_DIR, DUEL)
     table_4p_name = tabletop.render_all(SHEETS_DIR, FOUR)
     written.update((zones_name, table_name, table_4p_name))
@@ -147,7 +157,8 @@ def render_all(cards: list[Card], images: dict[str, Path], slug: str, branch: st
         if old.name not in written:
             old.unlink()
     return Rendered(sheets, raw_url(slug, branch, back_name), mats, mats_4p, raw_url(slug, branch, zones_name),
-                    raw_url(slug, branch, table_name), raw_url(slug, branch, table_4p_name), prop_token_urls)
+                    raw_url(slug, branch, table_name), raw_url(slug, branch, table_4p_name), prop_token_urls,
+                    stickers.sticker_header(sticker_sheets), raw_url(slug, branch, sprockets_name))
 
 
 def push_sheets(cube: str) -> None:
@@ -173,13 +184,13 @@ def unpublished_sheets(branch: str, sheets_dir: Path = SHEETS_DIR) -> list[str]:
 
 
 def pick_sets(client: httpx.Client, spec: str) -> list[dict[str, Any]]:
-    """Scryfall set objects for ``--sets``: comma-separated ``latest:<n>`` (the newest n expansions)
-    and set codes, in that order without repeats, or ``none``."""
+    """Scryfall set objects for ``--sets``: comma-separated ``latest:<n>`` (the newest n expansions),
+    set codes and ``un`` (every Un-set), in that order without repeats, or ``none``."""
     spec = spec.strip().lower()
     if spec in ("", "none"):
         return []
     infos: list[dict[str, Any]] = []
-    for item in (c.strip() for c in spec.split(",") if c.strip()):
+    for item in expand_un([c.strip() for c in spec.split(",") if c.strip()]):
         if item.startswith("latest:"):
             found = latest_sets(client, int(item.removeprefix("latest:")))
         else:
@@ -198,7 +209,7 @@ def main(argv: list[str] | None = None) -> None:
                              f"or cubecobra:<id> (default: {','.join(DEFAULT_CUBES)})")
     parser.add_argument("--sets", default=",".join(DEFAULT_SETS),
                         help="Magic sets the 8P save drafts from boosters, comma-separated: latest:<n> (the newest "
-                             f"n expansions on Scryfall) and set codes, or none (default: {','.join(DEFAULT_SETS)})")
+                             f"n expansions on Scryfall), set codes and un (every Un-set), or none (default: {','.join(DEFAULT_SETS)})")
     parser.add_argument("--branch", default="main", help="branch the sheets are served from")
     parser.add_argument("--push", action="store_true", help="commit and push the sheets after building")
     args = parser.parse_args(argv)
@@ -280,7 +291,9 @@ def main(argv: list[str] | None = None) -> None:
     for table, mats, table_url in ((DUEL, r.mats, r.table_url), (FOUR, r.mats_4p, r.table_4p_url),
                                    (EIGHT, r.mats_4p, r.table_4p_url)):
         save = build_save(cubes, sheets, back_url, basics, tokens, makers, mats, r.zones_url, table_url,
-                          table_props, table, sets=drafted_sets if table is EIGHT else ())
+                          table_props, table, sets=drafted_sets if table is EIGHT else (),
+                          stickers=r.stickers if table is EIGHT else None,
+                          sprockets_url=r.sprockets_url if table is EIGHT else None)
         out = DIST_DIR / f"{table.name}.json"
         out.write_text(json.dumps(save, indent=1, ensure_ascii=False), encoding="utf-8")
         print(f"Wrote {out}")

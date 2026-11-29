@@ -48,6 +48,20 @@ one line, what you saw, where it matters, and the date if you know it.
   hand-written `spawnObjectData` tile data failed to load.
 - `interactable = false` is not saved; reapply after load.
 
+- Decals on a card (`setDecals` / `addDecal`, 2026-11-29, face-up card at scale 1, camera straight down): one
+  decal unit is one table unit across the face; local -z points at the card's top and local -x at its right
+  (mirrored, like button x); rotation (90, 180, 0) shows the image upright; under local y ~0.2 the decal is
+  hidden inside the card (0.02 and 0.15 never showed; 0.22 and 0.25 did). A tilted camera makes them look
+  smaller and off-place: measure from straight above. `getDecals()` returns nil, not {}, once a card has none.
+- `onObjectEnterZone(zone, obj)` fires for a player's hand zone (`zone.type == "Hand"`) when a card is moved
+  into the hand with `setPosition` (2026-11-29).
+- `highlightOn(color, seconds)` draws a clear outline round a card on the table (2026-11-29).
+- A card moved with `setPosition` from `onObjectDrop` keeps the speed it was released with: a Contraption
+  dragged onto a graveyard and sent to a spot just below the mat slid on into the hand zone and was taken
+  into the hand. Zero `setVelocity` / `setAngularVelocity` and move it a frame after the drop (2026-11-29).
+- A custom tile whose image fails to load opens TTS's Custom Tile import dialog for the host (seen with a
+  `file:///` URL containing `%20`). A plain local path (`C:/Users/.../x.jpg`, spaces and all) loads, which
+  helps test a new image before it is pushed (2026-11-29).
 - An object's buttons may sit outside its bounds: the zone board's Scry / Surveil / Mulligan float
   beside the tile and render and take real clicks there. A button's local +x on a tile turned to
   `seatYaw` is the owner's right (TTS mirrors button x) (2026-10-30).
@@ -118,6 +132,10 @@ one line, what you saw, where it matters, and the date if you know it.
 - In TTS, Start Draft was pressed while `onLoad`'s 10-frame layout had not run (`L` nil in `dealTo`):
   never rely on the delayed layout at a button press; `onStartClicked` re-measures (2026-10-29).
 - After typing in chat, the next click on the table only takes focus away from the chat box.
+- Driving TTS with automated (computer-use) clicks, 2026-11-29: a single click on a menu, dialog or XML UI
+  button often only takes focus; a second click (or a double-click) acts. Clicks on an object's 3D buttons
+  (the zone board) showed the tooltip but never fired: call the button's handler through
+  `draft-duel-live exec` instead (e.g. `onZoneOpen(board, "White")`).
 
 ## Lua dialect
 

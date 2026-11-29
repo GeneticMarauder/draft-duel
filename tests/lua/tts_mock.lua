@@ -45,6 +45,12 @@ function Mock.newObject(guid, kind)
     Wait.frames(function() o.loading_custom = false end, Mock.customLoadFrames or 25)
   end
   o.clearContextMenu = function() o.menu = {} end
+  o.decals, o.description = {}, ""
+  o.setDecals = function(d) o.decals = d end
+  o.getDecals = function() return o.decals end
+  o.getDescription = function() return o.description end
+  o.setDescription = function(d) o.description = d end
+  o.highlightOn = function(c, s) o.highlight = { color = c, seconds = s } end
   Mock.objects[guid] = o
   return o
 end
@@ -339,7 +345,7 @@ spawnObject = function(params)
   o.setPosition(params.position)
   if params.scale then o.setScale(params.scale) end
   if params.type == "Counter" then
-    o.Counter = { setValue = function(v) o.counterValue = v end }
+    o.Counter = { setValue = function(v) o.counterValue = v end, getValue = function() return o.counterValue or 0 end }
   end
   if params.callback_function then params.callback_function(o) end
   return o

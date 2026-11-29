@@ -77,7 +77,9 @@ def make_lua(with_table: bool = False, table: Table = DUEL) -> LuaRuntime:
         g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES])
         lua.execute(deck_headers({k: {"Name": "Deck", "Nickname": n, "ContainedObjects": [{}] * c}
                                   for k, n, c in CUBES}))
-        lua.execute((LUA_DIR / "table.lua").read_text(encoding="utf-8"))
+        # One chunk, as in the save: unsets.lua uses table.lua's locals.
+        lua.execute((LUA_DIR / "table.lua").read_text(encoding="utf-8") + "\n"
+                    + (LUA_DIR / "unsets.lua").read_text(encoding="utf-8"))
     return lua
 
 
@@ -2445,3 +2447,291 @@ def test_only_a_basic_land_goes_back_into_a_land_bag_while_deck_building() -> No
     pick = next(o for o in _deck_cards(g) if o.pos.z < 0)
     assert g.tryObjectEnterContainer(land_bag, basic) is True
     assert g.tryObjectEnterContainer(land_bag, pick) is False
+
+
+# ---------------------------------------------------------------- Un-sets: slot boosters, Attractions, stickers
+
+def test_slot_booster_draws_variants_once_and_contraptions_only_in_their_slots() -> None:
+    import random
+
+    lua = make_lua()
+    infos = ([{"rarity": "common"}] * 30
+             + [{"rarity": "common", "group": 1}] * 4          # one common in four variants
+             + [{"rarity": "uncommon"}] * 20 + [{"rarity": "rare"}] * 10 + [{"rarity": "mythic"}] * 3
+             + [{"rarity": "common", "slot": "contraption"}] * 8 + [{"rarity": "rare", "slot": "contraption"}] * 2
+             + [{"rarity": "common", "land": True}] * 2       # common lands (Secret Base): common slots
+             + [{"rarity": "common", "land": True, "basic": True}] * 5
+             + [{"slot": "sticker", "sheet": "A B C"}] * 3)
+    pools = lua.globals().Booster.pools(lua.table_from([lua.table_from(i) for i in infos]))
+    slots = lua.table_from([lua.table_from(s) for s in (["rare", 1], ["uncommon", 3], ["common", 8],
+                                                        ["contraption", 2], ["land", 1])])
+    rng = random.Random(3)
+    variants: set[int] = set()
+    for _ in range(400):
+        pack = [i - 1 for i in _lua_list(lua.globals().Booster.open(pools, lambda m: rng.randint(1, m), "slots", slots))]
+        assert len(pack) == 15
+        assert infos[pack[0]]["rarity"] in ("rare", "mythic") and "slot" not in infos[pack[0]]
+        assert all(infos[i].get("slot") == "contraption" for i in pack[12:14]), "two Contraptions"
+        assert not any(infos[i].get("slot") for i in pack[:12]), "Contraptions and stickers only in their slots"
+        assert infos[pack[14]].get("basic"), "an Un-set's land slot is a basic"
+        grouped = [i for i in pack if infos[i].get("group")]
+        assert len(grouped) <= 1, "a variant card comes once"
+        variants.update(grouped)
+    assert variants == {30, 31, 32, 33}, "each variant turns up"
+    assert lua.globals().Booster.sticker(pools, lambda m: m) == len(infos), "a sticker sheet from the sticker pool"
+
+
+UNF_STICKERS = {f"Sheet {k}": [{"kind": "name", "text": f"N{k}", "cost": 0, "url": "u/n"},
+                               {"kind": "art", "text": "", "cost": 0, "url": "u/a"},
+                               {"kind": "ability", "text": "Haste", "cost": 2, "url": "u/h"},
+                               {"kind": "pt", "text": "5/3", "cost": 3, "url": "u/p"}] for k in range(1, 4)}
+
+
+def _unf_deck() -> dict:
+    """A tiny Unfinity: 60 cards (12 of them Attractions, lit 1-6 in turn), five basics, three sticker sheets."""
+    cards = []
+    for i in range(60):
+        rarity = "common" if i < 30 else "uncommon" if i < 44 else "rare" if i < 52 else "mythic"
+        note = {"id": f"u{i}", "cmc": i % 5, "land": False, "basic": False, "colors": "WUBRG"[i % 5], "rarity": rarity}
+        if i % 5 == 0:
+            note.update(slot="attraction", lights=[i % 6 + 1], rarity="common")
+        cards.append({"GUID": f"e{i:05x}", "Name": "Card", "Nickname": f"Unf {i}", "GMNotes": json.dumps(note)})
+    for i in range(60, 65):
+        cards.append({"GUID": f"e{i:05x}", "Name": "Card", "Nickname": "Plains", "GMNotes": json.dumps(
+            {"id": f"u{i}", "cmc": 0, "land": True, "basic": True, "colors": "", "rarity": "common"})})
+    for k in range(1, 4):
+        cards.append({"GUID": f"e{64 + k:05x}", "Name": "Card", "Nickname": f"Sheet {k}",
+                      "GMNotes": json.dumps({"slot": "sticker", "sheet": f"Sheet {k}"})})
+    return {"Name": "Deck", "Nickname": "Unfinity", "ContainedObjects": cards}
+
+
+def _unf_game(lua: LuaRuntime):
+    from draft_duel.tts_save import _lua_value
+
+    g = lua.globals()
+    g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
+                              + [{"key": "set-unf", "name": "Unfinity", "count": 68, "booster": True, "kind": "slots",
+                                  "pack": 14, "slots": [["rare", 1], ["uncommon", 3], ["common", 7],
+                                                        ["attraction", 2], ["land", 1]]}])
+    install_deck(lua, "set-unf", _unf_deck())
+    lua.execute("STICKERS = " + _lua_value(UNF_STICKERS))
+    g.Mock.setupFour(515)
+    for color in SEATS4:
+        g.Player[color].seated = color in ("White", "Blue")
+    g.onLoad("")
+    g.Mock.flush()
+    lua.execute("math.randomseed(5)")  # the same draft every run
+    g.switchCube("set-unf", "White")
+    g.Mock.flush()
+    g.onStartClicked(g.Player.White)
+    g.Mock.flush()
+    for color in ("White", "Blue"):
+        g.onChat("!draftauto 99", g.Player[color])
+        g.Mock.flush()
+    return g
+
+
+def _notes(o) -> dict:
+    try:
+        return json.loads(o.notes or "{}")
+    except ValueError:
+        return {}
+
+
+def test_unfinity_draft_keeps_sticker_sheets_and_splits_off_the_attraction_deck() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = _unf_game(lua)
+    assert len(_lua_list(g.stickerSheets.White)) == 3, "one sticker sheet per pack White opened"
+    assert len(_lua_list(g.stickerSheets.Blue)) == 3
+    mine = [o for o in _deck_cards(g) if g.seatAt(o.pos) == "White"]
+    attractions = [o for o in mine if _notes(o).get("slot") == "attraction"]
+    assert len(mine) == 42 and len(attractions) >= 3, "two Attractions a pack"
+    assert not any(_notes(o).get("slot") == "sticker" for o in g.Mock.objects.values()
+                   if o.kind == "Card"), "sticker sheets are never drafted"
+
+    g.onReadyClicked(g.Player.White)
+    g.Mock.flush()
+    assert any("not counting Attractions" in m for m in _lua_list(g.Mock.messages)), "42 - Attractions < 40"
+    g.MIN_DECK = 30
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    piles = {o.name: o for o in g.Mock.objects.values() if o.kind == "Deck"}
+    assert len(piles["White attractions"].cards) == len(attractions), "the Attraction deck"
+    assert len(piles["White library"].cards) + 7 == 42 - len(attractions)
+    board = next(o for o in g.Mock.objects.values() if o.name == "White zones")
+    labels = [b["label"] for b in _lua_list(board.buttons)]
+    assert "Open" in labels and "Visit" in labels and "Assemble" not in labels
+
+    sheets = [o for o in g.Mock.objects.values() if o.kind == "Card" and _notes(o).get("slot") == "sticker"]
+    assert len(sheets) == 6 and all(o.rot.z == 0 for o in sheets), "three sheets each, face up"
+    assert g.ticketsCounter("White") is not None
+
+    g.openTop("White", "attractions")
+    g.Mock.flush()
+    opened = [o for o in g.Mock.objects.values() if o.kind == "Card" and _notes(o).get("slot") == "attraction"
+              and o.rot.z == 0 and g.seatAt(o.pos) == "White"]
+    assert len(opened) == 1 and len(piles["White attractions"].cards) == len(attractions) - 1
+    light = _notes(opened[0])["lights"][0]
+    real_random = g.math.random
+    g.math.random = lambda a, b=None: light
+    g.visitAttractions("White")
+    g.math.random = real_random
+    assert opened[0].highlight is not None, "the visited Attraction glows"
+    assert any(f"rolls a {light} to visit Attractions: visit {opened[0].name}" in m for m in _lua_list(g.Mock.messages))
+
+
+def test_stickers_cost_tickets_go_on_as_decals_and_come_back_on_next_game() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = _unf_game(lua)
+    g.MIN_DECK = 30
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    card = next(o for o in _lua_list(g.Player.White.getHandObjects()) if _notes(o).get("id"))
+    card.setPosition(lua.table(x=card.pos.x, y=1, z=-8))  # onto White's battlefield
+    g.addPlayMenu(card)
+    assert "Put a sticker on this..." in [m["label"] for m in _lua_list(card.menu)]
+    g.openStickerPicker("White", card)
+    assert g.Mock.ui["stickerPicker_White.active"] == "true"
+    assert g.Mock.ui["stk_White_1.text"].startswith("Name: N") and g.Mock.ui["stk_White_3.text"] == "[2] Haste"
+    assert g.Mock.ui["stk_White_13.active"] == "false", "12 stickers on three sheets of four"
+    g.onStickerPick(g.Player.White, None, "stk_White_3")
+    assert len(_lua_list(card.decals)) == 0
+    assert any("costs 2 tickets; you have 0" in m for m in _lua_list(g.Mock.messages))
+    g.ticketsCounter("White").Counter.setValue(5)
+    g.openStickerPicker("White", card)
+    g.onStickerPick(g.Player.White, None, "stk_White_3")
+    g.openStickerPicker("White", card)
+    g.onStickerPick(g.Player.White, None, "stk_White_1")
+    assert g.ticketCount("White") == 3
+    decals = [_to_py(d) for d in _lua_list(card.decals)]
+    assert [d["url"] for d in decals] == ["u/h", "u/n"] and "Ability sticker: Haste" in card.description
+    g.openStickerPicker("White", card)
+    assert g.Mock.ui["stk_White_1.text"].startswith("Art sticker"), "used stickers leave the picker"
+    g.onStickerClose(g.Player.White)
+    assert "Remove stickers" in [m["label"] for m in _lua_list(card.menu)]
+
+    g.nextGame()
+    g.Mock.flush()
+    assert len(_lua_list(card.decals)) == 0 and "sticker" not in card.description
+    assert g.ticketsCounter("White") is None
+    assert not [o for o in g.Mock.objects.values() if o.kind == "Card" and _notes(o).get("slot") == "sticker"], \
+        "the sheets leave with the game"
+    saved = json.loads(g.onSave())
+    assert len(saved["un"]["sheets"]["White"]) == 3, "the sheets are White's for the next game"
+
+
+def _ust_deck() -> dict:
+    """A tiny Unstable: 60 cards, every fifth a Contraption, and five basics."""
+    cards = []
+    for i in range(60):
+        rarity = "common" if i < 30 else "uncommon" if i < 44 else "rare" if i < 52 else "mythic"
+        note = {"id": f"c{i}", "cmc": i % 5, "land": False, "basic": False, "colors": "WUBRG"[i % 5], "rarity": rarity}
+        if i % 5 == 0:
+            note.update(slot="contraption", rarity="common")
+        cards.append({"GUID": f"e{i:05x}", "Name": "Card", "Nickname": f"Ust {i}", "GMNotes": json.dumps(note)})
+    for i in range(60, 65):
+        cards.append({"GUID": f"e{i:05x}", "Name": "Card", "Nickname": "Island", "GMNotes": json.dumps(
+            {"id": f"c{i}", "cmc": 0, "land": True, "basic": True, "colors": "", "rarity": "common"})})
+    return {"Name": "Deck", "Nickname": "Unstable", "ContainedObjects": cards}
+
+
+def _ust_game(lua: LuaRuntime):
+    from draft_duel import zones
+    from draft_duel.seats import FOUR
+
+    g = lua.globals()
+    g.ZONES_JSON = json.dumps({**zones.layout_for(FOUR.mat_w), "url": "https://h/zones.jpg",
+                               "sprockets": {**zones.SPROCKETS, "url": "https://h/sprockets.jpg"}})
+    g.CUBES_JSON = json.dumps([{"key": k, "name": n, "count": c} for k, n, c in CUBES]
+                              + [{"key": "set-ust", "name": "Unstable", "count": 65, "booster": True, "kind": "slots",
+                                  "pack": 15, "slots": [["rare", 1], ["uncommon", 3], ["common", 8],
+                                                        ["contraption", 2], ["land", 1]]}])
+    install_deck(lua, "set-ust", _ust_deck())
+    g.Mock.setupFour(515)
+    for color in SEATS4:
+        g.Player[color].seated = color in ("White", "Blue")
+    g.onLoad("")
+    g.Mock.flush()
+    lua.execute("math.randomseed(11)")  # the same draft every run: White gets several Contraptions
+    g.switchCube("set-ust", "White")
+    g.Mock.flush()
+    g.onStartClicked(g.Player.White)
+    g.Mock.flush()
+    for color in ("White", "Blue"):
+        g.onChat("!draftauto 99", g.Player[color])
+        g.Mock.flush()
+    g.MIN_DECK = 30
+    g.onReadyClicked(g.Player.White)
+    g.onReadyClicked(g.Player.Blue)
+    g.Mock.flush()
+    return g
+
+
+def test_contraptions_assemble_on_sprockets_crank_reassemble_and_go_to_the_scrapyard() -> None:
+    from draft_duel.seats import EIGHT
+
+    lua = make_lua(with_table=True, table=EIGHT)
+    g = _ust_game(lua)
+    piles = {o.name: o for o in g.Mock.objects.values() if o.kind == "Deck"}
+    deck = piles["White contraptions"]
+    assert len(deck.cards) >= 3 and "White attractions" not in piles
+    strip = next(o for o in g.Mock.objects.values() if o.name == "White sprockets")
+    assert strip.custom["image"] == "https://h/sprockets.jpg" and strip.locked
+    assert [b["label"] for b in _lua_list(strip.buttons)] == ["CRANK!"]
+    board = next(o for o in g.Mock.objects.values() if o.name == "White zones")
+    labels = [b["label"] for b in _lua_list(board.buttons)]
+    assert "Assemble" in labels and "Crank: 3" in labels and "Open" not in labels
+    assert not any(o.kind == "Card" and _notes(o).get("slot") == "sticker" for o in g.Mock.objects.values())
+
+    g.crankContraptions("White")
+    assert g.crank.White == 3 and any("control no Contraptions" in m for m in _lua_list(g.Mock.messages))
+
+    for _ in range(4):
+        g.assembleContraption("White")
+        g.Mock.flush()
+    on = [len(_lua_list(g.contraptionsOn("White", lane))) for lane in (1, 2, 3)]
+    assert on == [2, 1, 1], "the emptiest sprocket each time, ties to the lowest"
+    first = _lua_list(g.contraptionsOn("White", 1))
+    assert first[0].pos.z != first[1].pos.z, "a second Contraption on a sprocket cascades"
+    assert any("assembles Ust" in m and "on sprocket 1" in m for m in _lua_list(g.Mock.messages))
+
+    g.crankContraptions("White")
+    assert g.crank.White == 1
+    assert all(o.highlight is not None for o in first), "the Contraptions on sprocket 1 glow"
+    assert "Crank: 1" in [b["label"] for b in _lua_list(board.buttons)]
+    g.onSprocketCrank(strip, "Blue")
+    assert any("That is White's CRANK! counter" in m for m in _lua_list(g.Mock.messages))
+    g.onSprocketCrank(strip, "White")
+    assert g.crank.White == 2
+
+    moved = first[0]
+    menu = [m["label"] for m in _lua_list(moved.menu)]
+    assert "Reassemble on sprocket 2" in menu and "Reassemble on sprocket 1" not in menu and "Put in scrapyard" in menu
+    assert "Put on bottom of library" not in menu, "a Contraption never goes in the library"
+    g.reassemble("White", moved, 3)
+    assert g.laneOf("White", moved) == 3
+    gy = lua.table(x=g.worldX("White", g.ZONES.board.u), y=2, z=g.sideSign("White") * g.ZONES.slots.graveyard.d)
+    moved.setPosition(gy)
+    moved.setVelocity(lua.table(x=0, y=0, z=-9))  # released mid-drag
+    g.onObjectDrop("White", moved)
+    g.Mock.flush()
+    assert moved.velocity.z == 0, "stopped, so it doesn't slide on into the hand zone"
+    assert g.laneOf("White", moved) == 0, "a Contraption dropped on the graveyard goes to the scrapyard"
+    assert any("goes to White's scrapyard" in m for m in _lua_list(g.Mock.messages))
+
+    g.gameTest(1)
+    g.Mock.flush()
+    assert _lua_list(g.gameTestReport)[0].endswith("every seat PASS, 0 Lua errors"), _lua_list(g.gameTestReport)
+
+    saved = json.loads(g.onSave())
+    assert saved["un"]["crank"]["White"] == 2 and saved["un"]["strips"]["White"] == strip.guid
+    g.nextGame()
+    g.Mock.flush()
+    assert not [o for o in g.Mock.objects.values() if o.name == "White sprockets"], "the strip leaves with the game"
+    assert g.crank.White is None

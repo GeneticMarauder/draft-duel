@@ -58,13 +58,23 @@ def card_note(card: Card, basic: bool = False, booster: bool = False) -> str:
     """GMNotes payload the script reads: id, mana value, land and basic-land flags, and color identity
     (WUBRG letters; the eight-player save's CPU drafters follow it). A set's cards (``booster``) also
     carry their rarity, and its basic lands are flagged basic: the script builds play boosters from them;
-    a ranked set card carries ``pick``, its 17lands stack rank (1 = the set's best), for the CPU drafters."""
+    a ranked set card carries ``pick``, its 17lands stack rank (1 = the set's best), for the CPU drafters,
+    and a card with a booster slot of its own (Contraption, Attraction) its ``slot``, a variant its ``group``.
+    A sticker sheet is no drafted card: its note is ``{"slot": "sticker", "sheet": <name>}`` (no ``id``)."""
+    if booster and card.slot == "sticker":
+        return json.dumps({"slot": "sticker", "sheet": card.front.name})
     note = {"id": card.scryfall_id, "cmc": card.cmc, "land": card.is_land, "basic": basic or (booster and card.basic),
             "colors": card.colors}
     if booster:
         note["rarity"] = card.rarity
         if card.pick is not None:
             note["pick"] = card.pick
+        if card.slot:
+            note["slot"] = card.slot
+        if card.group:
+            note["group"] = card.group
+        if card.lights:
+            note["lights"] = list(card.lights)
     return json.dumps(note)
 
 
@@ -213,7 +223,7 @@ def _lua_value(value: Any) -> str:
     return "{ " + ", ".join(_lua_value(v) for v in value) + " }"
 
 
-CARD_INFO_KEYS = ("id", "rarity", "land", "basic")  # what the script indexes a deck's cards by
+CARD_INFO_KEYS = ("id", "rarity", "land", "basic", "slot", "group", "sheet")  # what the script indexes a deck's cards by
 
 
 def split_deck(deck: dict[str, Any]) -> tuple[str, list[str], list[dict[str, Any]]]:
@@ -260,7 +270,8 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
                cubes: list[dict[str, Any]] | None = None,
                cube_decks: dict[str, dict[str, Any]] | None = None,
                zones: dict[str, Any] | None = None,
-               table: Table = DUEL) -> str:
+               table: Table = DUEL,
+               stickers: dict[str, Any] | None = None) -> str:
     """The Global script: data headers, rules engine, then the table adapter.
 
     ``tokens`` is ``{"tokens": {label: card data}, "makers": {card id: [label, ...]}}``;
@@ -271,7 +282,9 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
     ``zones`` is the zone board (``zones.LAYOUT`` plus its image ``url``); without it
     the game has no board, only the default library spot. ``table`` gives the seats
     (``SEATS_JSON``, with the draft format for tables that have one); both rules engines and the CPU
-    drafter are included and the seat count picks one.
+    drafter are included and the seat count picks one. ``stickers`` (Unfinity's sticker sheets, see
+    ``stickers.sticker_header``) becomes the ``STICKERS`` table; ``unsets.lua`` (Un-set play: stickers,
+    Attractions, Contraptions) comes last.
     """
     pkg = resources.files("draft_duel") / "lua"
     header = (f"BASIC_LANDS_JSON = {lua_long_string(_json(basic_lands or []))}\n"
@@ -280,12 +293,14 @@ def global_lua(basic_lands: list[dict[str, Any]] | None = None,
               f"CUBES_JSON = {lua_long_string(_json(cubes or []))}\n"
               f"ZONES_JSON = {lua_long_string(_json(zones or {}))}\n"
               f"SEATS_JSON = {lua_long_string(_json(table.script_header()))}\n"
+              + f"STICKERS = {_lua_value(stickers or {})}\n"
               + deck_headers(cube_decks or {}))
     return (header + (pkg / "draft_core.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "queue_draft.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "bot_drafter.lua").read_text(encoding="utf-8") + "\n"
             + (pkg / "booster.lua").read_text(encoding="utf-8") + "\n"
-            + (pkg / "table.lua").read_text(encoding="utf-8"))
+            + (pkg / "table.lua").read_text(encoding="utf-8") + "\n"
+            + (pkg / "unsets.lua").read_text(encoding="utf-8"))
 
 
 def cube_pickers(cubes: Sequence[dict[str, Any]], colors: Sequence[str] = DUEL.colors) -> str:
@@ -294,7 +309,8 @@ def cube_pickers(cubes: Sequence[dict[str, Any]], colors: Sequence[str] = DUEL.c
         raise ValueError("cube names must not need XML escaping (TTS shows entities literally)")
     if len(cubes) < 2:
         return ""
-    height = 100 + len(cubes) * 66
+    row = 56 if len(cubes) <= 8 else 40  # a long list (the 8P save's sets) gets slimmer rows to fit the screen
+    height = 100 + len(cubes) * (row + 10)
     title = "Choose the cube or set" if any(c.get("booster") for c in cubes) else "Choose the cube"
 
     def label(cube: dict[str, Any]) -> str:
@@ -306,7 +322,8 @@ def cube_pickers(cubes: Sequence[dict[str, Any]], colors: Sequence[str] = DUEL.c
     panels = []
     for color in colors:
         rows = "".join(
-            f'<Button id="cubePick_{color}_{i}" onClick="onCubePick" preferredHeight="56" fontSize="20" '
+            f'<Button id="cubePick_{color}_{i}" onClick="onCubePick" preferredHeight="{row}" '
+            f'fontSize="{20 if row == 56 else 17}" '
             f'textColor="#FFFFFF" colors="#283593|#3949AB|#1A237E|#555555">{label(cube)}</Button>'
             for i, cube in enumerate(cubes, 1))
         panels.append(
@@ -384,7 +401,8 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
                mats: list[dict[str, str]] | None = None,
                zones_url: str | None = None, table_url: str | None = None,
                props: list[dict[str, Any]] | None = None, table: Table = DUEL,
-               sets: Sequence[Cube] = ()) -> dict[str, Any]:
+               sets: Sequence[Cube] = (), stickers: dict[str, Any] | None = None,
+               sprockets_url: str | None = None) -> dict[str, Any]:
     """The complete save: table, zones, cube deck, scripts and UI.
 
     The first cube is on the table when the save loads; every cube's deck is also
@@ -424,10 +442,13 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
         start = end
     cube_list = [{"key": c.key, "name": c.name, "count": len(c.cards)} for c in cubes]
     cube_list += [{"key": s.key, "name": s.name, "count": len(s.cards), "booster": True, "kind": s.pack,
-                   "pack": BOOSTER_SIZES[s.pack]} for s in sets]
+                   "pack": sum(n for _, n in s.slots) if s.slots else BOOSTER_SIZES[s.pack],
+                   **({"slots": [list(slot) for slot in s.slots]} if s.slots else {})} for s in sets]
     lands = basic_land_objects(basics, fronts[len(all_cards):len(all_cards) + len(basics)], sheets, back_url)
     token_data = {"tokens": token_objects(tokens or [], sheets, back_url), "makers": makers or {}}
     zone_layout = {**zones.layout_for(table.mat_w), "url": zones_url} if zones_url else None
+    if zone_layout is not None and sprockets_url:
+        zone_layout["sprockets"] = {**zones.SPROCKETS, "url": sprockets_url}  # Unstable's Contraption strip
     return {
         "SaveName": table.name,
         "GameMode": table.name,
@@ -445,7 +466,7 @@ def build_save(cubes: list[Cube], sheets: dict[int, Sheet], back_url: str,
         "Rules": "",
         "TabStates": {},
         "Hands": {"Enable": True, "DisableUnused": False, "Hiding": 0},
-        "LuaScript": global_lua(lands, token_data, mats, cube_list, decks, zone_layout, table),
+        "LuaScript": global_lua(lands, token_data, mats, cube_list, decks, zone_layout, table, stickers),
         "LuaScriptState": "",
         "XmlUI": global_xml(mats or [], cube_list, table.colors),
         "CustomUIAssets": ui_assets(mats or []),

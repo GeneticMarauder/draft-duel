@@ -93,15 +93,26 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   (first Color | Card table = current list; the page also has the changelist and the previous list)
   and looks names up on Scryfall. `resolve` also accepts `cubecobra:<id>`. The first cube in `--cubes`
   is the one chosen at load; basics come from the first cube that lists them, else by name.
-- `sets.py` — Magic sets for the 8P save (`--sets`, default `DEFAULT_SETS` = `latest:3,leb`: the newest three
-  expansions and Limited Edition Beta; any mix of `latest:<n>` and set codes, or `none`):
+- `sets.py` — Magic sets for the 8P save (`--sets`, default `DEFAULT_SETS` = `latest:3,leb,un`: the newest three
+  expansions, Limited Edition Beta and the Un-sets; any mix of `latest:<n>`, set codes and `un`, or `none`):
   `latest_sets` / `pick_latest` take Scryfall's newest released paper `expansion`s (not commander, masters or
   Mystery Booster sets); `booster_pool` is a set's main run, every print numbered below its first basic land
   (Scryfall's `booster` flag is false on recent sets; showcase / borderless / extended-art prints are numbered
   after the basics), plus one print of each basic; `load_set` makes it a `Cube` with `booster=True`
   (`key` `set-<code>`) and `pack_kind`: "play" (14 cards) for sets from `PLAY_BOOSTERS_FROM` (2024-02-09) on,
   else "classic" (15: Beta's 1 rare, 3 uncommons, 11 commons). Cards carry `rarity`, `basic` and `token_ids`
-  (Scryfall `all_parts` tokens).
+  (Scryfall `all_parts` tokens). **Un-sets** (`UN_SETS` ugl, unh, ust, und, unf; `un` in `--sets`): pack kind
+  "slots" with `Cube.slots` from `UN_PACKS` (Unglued 10 cards: 1 rare, 2 U, 6 C, 1 basic; Unhinged and Unsanctioned
+  15: 1/3/10/1 — Unsanctioned was never sold in boosters; Unstable 15 with 2 Contraptions; Unfinity 14 with 2
+  Attractions). `booster_pool` keeps lettered prints ("3a".."3d", Attractions "200a".."200d") when the card has
+  no plain-numbered print (beside one, "107m" is a promo); `variant_groups` gives a card's variants one `group`;
+  `slot_of` marks Contraptions / Attractions (`Card.slot`); `Card.lights` = Scryfall `attraction_lights`.
+  Unfinity also loads its sticker sheets (`STICKER_SETS`: `sunf`) as cards with `slot` "sticker".
+- `stickers.py` — Unfinity's sticker sheets: `parse_sheet` (three name stickers from the card name, `NAME_SPLITS`
+  for "Ancestral / Hot Dog / Minotaur"; three art; two ability and two P/T stickers from the `{TK}` lines),
+  `render_sheets` draws one decal PNG per sticker (names / abilities / P/T as labels with a ticket strip; the art
+  stickers share a crop of the sheet's art; `sheets/sticker??-*.png`, rendered in `cli.render_all`), and
+  `sticker_header` → the 8P script's `STICKERS` (sheet name → kind, text, ticket cost, decal url).
 - `ratings.py` — 17lands stack ranks for the sets (`rank_set`, run on every set at build): `fetch_counts` asks
   17lands' `card_ratings/data` per `DRAFT_FORMATS` (Premier, Quick, Trad, Pick-Two) and sums each card's seen and
   picked counts (its averages and win rates stay null until a card has thousands of games; the raw counts
@@ -160,7 +171,8 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   button strips, the Scry / Surveil / Mulligan buttons beside it (`SIDE_U`), the scry look row (`LOOK`),
   the sideboard spot and the dice; `layout_for(mat_w)` moves the board to a narrower mat's right edge and,
   with no room beside that mat, puts the sideboard pile and dice just past its hand-side edge (d 19.6);
-  `render_board` draws the image from it
+  `render_board` draws the image from it (`render_sprockets`: Unstable's Contraption strip, `SPROCKETS`, the 8P save's
+  `ZONES_JSON.sprockets`; buttons `assemble` / `crank` / `open` / `visit` only show for seats with those decks)
   (`sheets/zones-<hash>.jpg`) and the same numbers reach the script as `ZONES_JSON` (with the image `url`).
 - `tabletop.py` — the table top, a 1v1 take on the MTG EDH table: grey wood grain, one wide dark
   mat per player (`PANEL_W` 62 x 16, the 44-wide playmat lies over its middle) in a light wood frame with
@@ -219,7 +231,37 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   kind "play": 1 rare or mythic (1 in 8), 2 wildcards of any rarity, 3 uncommons, 7 commons, 1 basic or common land (common
   lands only there: Star Trek's 11 common planets made packs of lands); no
   card twice; a missing rarity is filled from the rest of the set; rare first, land last). Kind "classic": 1 rare,
-  3 uncommons, 11 commons, no basics (`CUBES_JSON` entries carry `kind` and `pack`).
+  3 uncommons, 11 commons, no basics (`CUBES_JSON` entries carry `kind` and `pack`). Kind "slots" (Un-sets) follows
+  the entry's `slots` list: "rare" (or mythic), "land" (a basic; common lands go in the common slots there),
+  "contraption" / "attraction" (from that pool only, rarity weighted like a wildcard). GMNotes `slot` cards are
+  only in their own slot; a variant `group` is one pool entry, its card picked at random once drawn; sticker
+  sheets are never in a pack (`Booster.sticker` draws one).
+- `unsets.lua` — Un-set play, appended after `table.lua` in the same chunk (it uses table.lua's locals; its own
+  names are globals, Lua allows 200 locals a chunk). `dealTo` → `gainStickerSheet`: a seat keeps the sticker
+  sheet of each pack it opens (`stickerSheets`). `readyUp` → `splitExtraDecks`: Attractions / Contraptions leave
+  the 40-card count and are gathered face down into a deck of their own (`unSpot(color, 1)`: beside the sideboard
+  pile, below a narrow mat stepping left `UN_SPOT_STEP`); the board then shows **Open** + **Visit** (`only` on a
+  `BOARD_BUTTONS` entry) or **Assemble**: `openTop` puts the top card face up on a free battlefield spot
+  (`tokenSpot`), `visitAttractions` rolls a d6 and highlights every face-up Attraction on the seat's battlefield
+  with that number in GMNotes `lights`, naming them in chat. `startGame` → `placeStickerSheets`: each seat's
+  sheets face up in its row and a "<color> tickets" Counter. A stickerable card (drafted or token, while the
+  set has stickers) gets "Put a sticker on this..." → the seat's `stickerPicker_<color>` (30 `stk_` rows) lists
+  unused stickers; a pick pays its ticket cost from the counter (refused if short) and `refreshStickers` draws
+  every sticker as a decal (`decalPlace`: names over the name bar, art in the art box, abilities in the text box,
+  P/T bottom right; `DECAL_TOP`, `DECAL_Y`) and lists it at the top of the card's description. "Remove
+  stickers", entering a hand (`onObjectEnterZone`) or a pile (`onObjectEnterContainer`) take them off;
+  `nextGame` → `clearUnGame` removes stickers, sheets and counters. `un` persists (`unState`).
+  **Contraptions** (Unstable, § Contraptions; rules from Scryfall's rulings): a seat with a Contraption deck gets a
+  locked strip below its mat (`placeSprocketStrip`, image `zones.render_sprockets` → `ZONES_JSON.sprockets`, 8P
+  only) with four lanes at `laneSpot(color, lane)` = `unSpot(color, 5 - lane)`: scrapyard (0), sprockets 1-3, then
+  the Contraption deck and the sideboard. Board buttons **Assemble** (`assembleContraption`: top card face up onto
+  the sprocket with the fewest, ties to the lowest; more cascade toward the middle, `SPROCKET_CASCADE`) and
+  **Crank: n** (`labelFor`; `crankContraptions`: only if the seat controls a Contraption, the CRANK! counter
+  `crank[color]` — 3 at `startContraptions` — moves to the next sprocket and its Contraptions glow and are named);
+  the strip's own CRANK! button sits over the counter's lane and cranks too (owner only). `laneOf` finds a card's
+  lane by position. Right-click a Contraption (`addContraptionMenu` via `addUnMenus`): reassemble on another sprocket,
+  Put in scrapyard (`scrapContraption`); one dropped on a graveyard slot goes to the scrapyard
+  (`contraptionDropped`, from `onObjectDrop`). `unPiles` adds the extra decks and scrapyard to the game test census.
 - `table.lua` — TTS adapter. Seats come from `SEATS_JSON` (default: the 1v1 table): `COLORS` (passing
   order), `SEAT_X`, `SEAT_SIDE`, `PLAYERS`; every placement goes through owner-relative helpers (`ownerU`,
   `worldX`, `seatPoint`) and `seatAt(p)` (whose part of the table a point is in, replacing the old z-sign

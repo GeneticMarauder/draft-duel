@@ -20,6 +20,50 @@
         textColor="#FFFFFF" colors="#283593|#3949AB|#1A237E|#555555" onClick="onCubeButton">Cube: ?</Button>
 <!--/SEAT-->
 <!--CUBE_PICKERS-->
+<!-- Unfinity: a seat's sticker picker (unsets.lua fills in its unused stickers; right-click a permanent to open it). -->
+<!--SEAT-->
+<Panel id="stickerPicker_{seat}" visibility="{seat}" active="false" rectAlignment="MiddleCenter" width="800" height="680" color="#101018F2">
+  <VerticalLayout padding="14 14 10 14" spacing="8" childForceExpandHeight="false">
+    <HorizontalLayout preferredHeight="36" spacing="10" childForceExpandWidth="false">
+      <Text id="stickerTitle_{seat}" fontSize="20" color="#FFFFFF" alignment="MiddleLeft" flexibleWidth="1">Put a sticker on...</Text>
+      <Button id="stickerClose_{seat}" preferredWidth="110" fontSize="16" onClick="onStickerClose"
+              textColor="#FFFFFF" colors="#37474F|#455A64|#263238|#555555">Close</Button>
+    </HorizontalLayout>
+    <GridLayout cellSize="380 34" spacing="8 6" preferredHeight="600" childAlignment="UpperLeft">
+      <Button id="stk_{seat}_1" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_2" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_3" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_4" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_5" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_6" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_7" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_8" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_9" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_10" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_11" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_12" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_13" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_14" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_15" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_16" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_17" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_18" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_19" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_20" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_21" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_22" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_23" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_24" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_25" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_26" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_27" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_28" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_29" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+      <Button id="stk_{seat}_30" active="false" onClick="onStickerPick" fontSize="14" textAlignment="MiddleLeft" textColor="#FFFFFF" colors="#4A2D6B|#6A4593|#311C4A|#555555"></Button>
+    </GridLayout>
+  </VerticalLayout>
+</Panel>
+<!--/SEAT-->
 <!-- In TTS's toolbar row, in the gap just left of the player list (not under it: that corner gets no clicks). -->
 <Button id="nextGameButton" active="false" rectAlignment="UpperRight" offsetXY="-285 -14" width="240" height="44" fontSize="18"
         textColor="#FFFFFF" colors="#6A1B9A|#7B1FA2|#4A148C|#555555" onClick="onNextGameClicked">Next game</Button>

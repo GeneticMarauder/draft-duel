@@ -22,6 +22,7 @@
     "boards": { "type": "object", "additionalProperties": { "type": "string" }, "description": "color -> GUID of the seat's zone board (from Ready until Next game)." },
     "looks": { "type": "object", "description": "color -> { mode = \"scry\" | \"surveil\", cards = [guid] } while the seat is looking at the top of its library." },
     "mulligans": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "color -> mulligans taken this game." },
-    "bottomOwed": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "color -> cards still to put on the bottom after a mulligan." }
+    "bottomOwed": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "color -> cards still to put on the bottom after a mulligan." },
+    "un": { "type": "object", "description": "unsets.lua (unState): sheets = color -> [sticker-sheet card index] from the packs the seat opened; objs = color -> [guid] of its sheets on the table in a game; stuck = card guid -> { desc = its own description, list = [[owner, sheet k, sticker j]] }; extra = color -> { attractions | contraptions = true } once Ready split that deck off; crank = color -> sprocket (1-3) the CRANK! counter is on; strips = color -> GUID of the seat's Contraption strip." }
   }
 }

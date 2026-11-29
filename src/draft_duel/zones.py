@@ -40,7 +40,16 @@ BUTTONS = {
     "mulligan": {"u": SIDE_U, "d": 10.35, "w": 2.2, "h": 0.9, "label": "Mulligan"},
     "scry": {"u": SIDE_U, "d": 11.45, "w": 2.2, "h": 0.9, "label": "Scry"},
     "surveil": {"u": SIDE_U, "d": 12.55, "w": 2.2, "h": 0.9, "label": "Surveil"},
+    # Un-sets (unsets.lua shows them only to a seat with that deck): Attractions, Contraptions.
+    "open": {"u": SIDE_U, "d": 13.65, "w": 2.2, "h": 0.9, "label": "Open"},
+    "visit": {"u": SIDE_U, "d": 14.75, "w": 2.2, "h": 0.9, "label": "Visit"},
+    "assemble": {"u": SIDE_U, "d": 13.65, "w": 2.2, "h": 0.9, "label": "Assemble"},
+    "crank": {"u": SIDE_U, "d": 14.75, "w": 2.2, "h": 0.9, "label": "Crank"},
 }
+# Unstable's Contraptions (unsets.lua): a strip below the mat, beside the Contraption deck, with the
+# scrapyard and the three sprockets as lanes ``lane_w`` apart (unsets.UN_SPOT_STEP), left to right.
+SPROCKETS = {"lane_w": 2.6, "h": 4.0, "lanes": ["SCRAPYARD", "SPROCKET 1", "SPROCKET 2", "SPROCKET 3"]}
+SPROCKET_PX = 120
 # Cards being scried or surveilled float face-up (hidden from the opponent) in a row from here
 # toward the owner's left, one card further each click.
 LOOK = {"u": BOARD["u"] - BOARD["w"] / 2 - 0.3 - 1.1, "d": 9.6, "step": 2.5}
@@ -120,3 +129,27 @@ def render_board() -> Image.Image:
 def render_all(out_dir: Path) -> str:
     """Writes the board as a hashed JPEG and returns its file name."""
     return save_hashed(render_board(), out_dir, "zones")
+
+
+def render_sprockets() -> Image.Image:
+    """Draws the Contraption strip: the scrapyard and sprockets 1-3, as the owner sees it (top toward the middle)."""
+    lanes = SPROCKETS["lanes"]
+    lane_px = round(SPROCKETS["lane_w"] * SPROCKET_PX)
+    size = (lane_px * len(lanes), round(SPROCKETS["h"] * SPROCKET_PX))
+    img = Image.new("RGB", size, BACKGROUND)
+    draw = ImageDraw.Draw(img)
+    big, small = ImageFont.load_default(size=150), ImageFont.load_default(size=34)
+    for i, label in enumerate(lanes):
+        x0 = i * lane_px
+        draw.rounded_rectangle((x0 + 10, 10, x0 + lane_px - 10, size[1] - 10), radius=22,
+                               fill=SLOT_FILL, outline=FRAME if i else SLOT_LINE, width=5)
+        cx = x0 + lane_px / 2
+        if i:  # a big sprocket number, seen while the lane is empty
+            draw.text((cx, size[1] / 2), label.split()[-1], fill=(70, 76, 86), font=big, anchor="mm")
+        draw.text((cx, size[1] - 34), label, fill=LABEL, font=small, anchor="mm")
+    return img
+
+
+def render_sprockets_file(out_dir: Path) -> str:
+    """Writes the Contraption strip as a hashed JPEG and returns its file name."""
+    return save_hashed(render_sprockets(), out_dir, "sprockets")

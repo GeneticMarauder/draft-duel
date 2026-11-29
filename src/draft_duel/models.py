@@ -28,6 +28,9 @@ class Card:
     basic: bool = False  # a basic land
     token_ids: tuple[str, ...] = ()  # Scryfall ids of the tokens it makes (its "all_parts" tokens)
     pick: float | None = None  # a set card's 17lands stack rank, 1 = best (ratings.py); CPU drafters follow it
+    slot: str = ""     # a set card with a booster slot of its own: "contraption", "attraction" or "sticker"
+    group: int = 0     # variants of one booster card share a group (Unstable's lettered prints); 0 = none
+    lights: tuple[int, ...] = ()  # an Attraction's lit-up numbers (Scryfall attraction_lights): a roll visits it
 
 
 @dataclass(frozen=True)
@@ -36,8 +39,9 @@ class Cube:
 
     ``booster`` marks a Magic set drafted from boosters: ``cards`` holds one copy of each card
     (and the set's basic lands), and the script opens packs of copies by rarity (``booster.lua``).
-    ``pack`` is the booster kind: "play" (14 cards, today's sets) or "classic" (15: 1 rare, 3 uncommons,
-    11 commons; sets from before play boosters, such as Beta).
+    ``pack`` is the booster kind: "play" (14 cards, today's sets), "classic" (15: 1 rare, 3 uncommons,
+    11 commons; sets from before play boosters, such as Beta) or "slots", whose contents ``slots`` lists
+    as (slot, count) pairs (the Un-sets: ``sets.UN_PACKS``).
     """
 
     key: str
@@ -45,6 +49,7 @@ class Cube:
     cards: list[Card]
     booster: bool = False
     pack: str = "play"
+    slots: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
