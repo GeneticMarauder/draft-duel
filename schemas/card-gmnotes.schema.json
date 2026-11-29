@@ -40,7 +40,8 @@
       "properties": {
         "peel": { "type": "string", "description": "Owner color." },
         "k": { "type": "integer", "minimum": 1, "description": "Which of the owner's game sheets (stickerSheets[owner][k])." },
-        "j": { "type": "integer", "minimum": 1, "description": "Which sticker on that sheet (STICKERS[sheet][j])." }
+        "j": { "type": "integer", "minimum": 1, "description": "Which sticker on that sheet (STICKERS[sheet][j])." },
+        "paid": { "type": "integer", "minimum": 0, "description": "Tickets taken when it was peeled (0 when the owner was short: only a warning); Put back on the sheet returns them." }
       }
     },
     {

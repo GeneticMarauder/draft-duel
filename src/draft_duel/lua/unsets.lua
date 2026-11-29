@@ -644,20 +644,28 @@ function onStickerPick(player, _, id)
 end
 
 -- Sticker j of the seat's k-th sheet onto the card: pays its tickets, adds the decal and tooltip line.
-function applySticker(color, obj, k, j)
+-- Pays a sticker's ticket cost from the seat's Tickets counter and returns what was paid. Short of
+-- tickets it only warns (players keep their own count) and takes nothing: never refuses.
+function payTickets(color, cost)
+  if cost <= 0 then return 0 end
+  local t = ticketsCounter(color)
+  local have = t and t.Counter.getValue() or 0
+  if have < cost then
+    say(color, "That sticker costs " .. cost .. " tickets; you have " .. have .. ".")
+    return 0
+  end
+  t.Counter.setValue(have - cost)
+  return cost
+end
+
+-- Sticks sticker j of the seat's k-th sheet on a card. paid: its tickets were paid already (it was
+-- peeled off the sheet), so moving it onto a card costs nothing more.
+function applySticker(color, obj, k, j, paid)
   local i = stickerSheets[color] and stickerSheets[color][k]
   local sheet = i and stickerSheetName(i)
   local s = sheet and STICKERS and STICKERS[sheet] and STICKERS[sheet][j]
   if s == nil or stickerInUse(color, k, j) then return false end
-  if s.cost > 0 then
-    local t = ticketsCounter(color)
-    local have = t and t.Counter.getValue() or 0
-    if have < s.cost then
-      say(color, "That sticker costs " .. s.cost .. " tickets; you have " .. have .. ".")
-      return false
-    end
-    t.Counter.setValue(have - s.cost)
-  end
+  if not paid then payTickets(color, s.cost) end
   local guid = obj.getGUID()
   stuck[guid] = stuck[guid] or { desc = obj.getDescription(), list = {} }
   table.insert(stuck[guid].list, { color, k, j })
@@ -665,7 +673,7 @@ function applySticker(color, obj, k, j)
   addPlayMenu(obj)
   refreshSheetMenus(color)
   broadcastToAll(color .. " puts " .. stickerLabel(sheet, s) .. " on " .. obj.getName()
-    .. (s.cost > 0 and (" (" .. s.cost .. " tickets)") or "") .. ".", { 0.6, 0.85, 1 })
+    .. ((s.cost > 0 and not paid) and (" (" .. s.cost .. " tickets)") or "") .. ".", { 0.6, 0.85, 1 })
   return true
 end
 
@@ -734,11 +742,12 @@ function cleanDecals(obj)
 end
 
 -- ---------------------------------------------------------------- peeling (sheet first)
--- Right-click one of your sticker sheets > "Peel: <sticker>": the sticker comes off the
--- sheet as a token beside it (peeled, so no one else can use it). Drop the token on a card
--- or token to stick it there (its ticket cost is paid then; with too few tickets it stays a
--- token). Right-click a peeled sticker > "Put back on the sheet". The card-first picker
--- (Put a sticker on this...) still works.
+-- Right-click one of your sticker sheets > "Peel: <sticker>": its ticket cost is paid from
+-- your Tickets counter (too few tickets: just a warning) and it comes off as a token
+-- beside it (peeled, so no one else can use it). Drop the token on a card or token to stick
+-- it there; moving it around costs nothing more. Right-click a peeled sticker > "Put back on
+-- the sheet" (the tickets it took come back). The card-first picker (Put a sticker on this...)
+-- pays, or warns, when a sticker is picked.
 
 PEEL_SCALE = { name = 0.1, art = 0.5, ability = 0.33, pt = 0.2 } -- token scale: a token is ~1.8 units tall per 1 (seen in TTS), its width follows the image; ~1.2x its decal
 
@@ -791,6 +800,11 @@ function peelSticker(color, owner, k, j)
   local name = stickerSheetName(stickerSheets[owner][k])
   local s = name and STICKERS and STICKERS[name] and STICKERS[name][j]
   if s == nil or sheetObj == nil or stickerInUse(owner, k, j) then return end
+  local paid = payTickets(owner, s.cost) -- (peeling it off is when it is paid for; short: a warning)
+  if paid > 0 then
+    broadcastToAll(owner .. " peels " .. stickerLabel(name, s) .. " off a sticker sheet (" .. s.cost .. " tickets).",
+      { 0.6, 0.85, 1 })
+  end
   local p = sheetObj.getPosition()
   local u = ownerU(owner, p.x)
   local key = owner .. "/" .. k .. "/" .. j
@@ -806,7 +820,7 @@ function peelSticker(color, owner, k, j)
   token.setCustomObject({ image = s.url, thickness = 0.05, merge_distance = 5, stackable = false })
   token.setName("Sticker: " .. (s.text ~= "" and s.text or name))
   token.setDescription(stickerLabel(name, s) .. "\nDrop it on a card to stick it there.")
-  token.setGMNotes(JSON.encode({ peel = owner, k = k, j = j }))
+  token.setGMNotes(JSON.encode({ peel = owner, k = k, j = j, paid = paid }))
   peeled[key] = token.getGUID()
   Wait.frames(function() addPlayMenu(token) end, 2)
   refreshSheetMenus(owner)
@@ -823,10 +837,13 @@ function addPeelMenu(obj)
   end)
 end
 
+-- A peeled sticker back on its sheet: its tickets come back.
 function unpeel(token)
   local info = cardInfo(token)
   peeled[info.peel .. "/" .. info.k .. "/" .. info.j] = nil
   token.destruct()
+  local t = ticketsCounter(info.peel)
+  if (info.paid or 0) > 0 and t then t.Counter.setValue(t.Counter.getValue() + info.paid) end
   refreshSheetMenus(info.peel)
 end
 
@@ -858,7 +875,7 @@ function peelDropped(color, obj)
   end
   local key = info.peel .. "/" .. info.k .. "/" .. info.j
   peeled[key] = nil -- (applySticker refuses a sticker in use)
-  if applySticker(info.peel, card, info.k, info.j) then
+  if applySticker(info.peel, card, info.k, info.j, true) then -- (paid when it was peeled)
     obj.destruct()
   else
     peeled[key] = obj.getGUID()

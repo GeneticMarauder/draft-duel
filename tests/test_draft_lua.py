@@ -2619,15 +2619,14 @@ def test_stickers_cost_tickets_go_on_as_decals_and_come_back_on_next_game() -> N
     assert g.Mock.ui["stickerPicker_White.active"] == "true"
     assert g.Mock.ui["stk_White_1.text"].startswith("Name: N") and g.Mock.ui["stk_White_3.text"] == "[2] Haste"
     assert g.Mock.ui["stk_White_13.active"] == "false", "12 stickers on three sheets of four"
+    g.ticketsCounter("White").Counter.setValue(1)
     g.onStickerPick(g.Player.White, None, "stk_White_3")
-    assert len(_lua_list(card.decals)) == 0
-    assert any("costs 2 tickets; you have 0" in m for m in _lua_list(g.Mock.messages))
+    assert len(_lua_list(card.decals)) == 1, "short of tickets: a warning, but it sticks"
+    assert any("costs 2 tickets; you have 1" in m for m in _lua_list(g.Mock.messages))
     g.ticketsCounter("White").Counter.setValue(5)
     g.openStickerPicker("White", card)
-    g.onStickerPick(g.Player.White, None, "stk_White_3")
-    g.openStickerPicker("White", card)
     g.onStickerPick(g.Player.White, None, "stk_White_1")
-    assert g.ticketCount("White") == 3
+    assert g.ticketCount("White") == 5, "a name sticker is free"
     decals = [_to_py(d) for d in _lua_list(card.decals)]
     assert [d["url"] for d in decals] == ["u/h", "u/n"] and "Ability sticker: Haste" in card.description
     g.openStickerPicker("White", card)
@@ -2696,8 +2695,10 @@ def test_peeling_a_sticker_off_its_sheet_and_dropping_it_on_a_card() -> None:
     assert labels == ["Peel: Name: N" + labels[0][-1], "Peel: Art sticker 1", "Peel: [2] Haste", "Peel: [3] P/T 5/3"]
     g.peelSticker("Blue", "White", 1, 3)
     assert any("Those are White's stickers" in m for m in _lua_list(g.Mock.messages))
+    g.ticketsCounter("White").Counter.setValue(2)
     g.peelSticker("White", "White", 1, 3)
     g.Mock.flush()
+    assert g.ticketCount("White") == 0, "peeling it off is when it is paid for"
     (token,) = [o for o in g.Mock.objects.values() if _notes(o).get("peel") == "White"]
     assert token.custom["image"] == "u/h" and token.name == "Sticker: Haste"
     assert "Peel: [2] Haste" not in [m["label"] for m in _lua_list(sheet.menu)], "a peeled sticker is off the sheet"
@@ -2705,17 +2706,34 @@ def test_peeling_a_sticker_off_its_sheet_and_dropping_it_on_a_card() -> None:
 
     card = next(o for o in _lua_list(g.Player.White.getHandObjects()) if _notes(o).get("id"))
     card.setPosition(lua.table(x=card.pos.x, y=1, z=-8))
+    warnings = sum("tickets; you have" in m for m in _lua_list(g.Mock.messages))
+    token.setPosition(lua.table(x=card.pos.x + 30, y=1.5, z=-8.4))  # moved about, on no card
+    g.onObjectDrop("White", token)
     token.setPosition(lua.table(x=card.pos.x + 0.3, y=1.5, z=-8.4))
     g.onObjectDrop("White", token)
-    assert len(_lua_list(card.decals)) == 0 and token.guid in g.Mock.objects, "2 tickets short: it stays a token"
-    g.ticketsCounter("White").Counter.setValue(2)
-    g.onObjectDrop("White", token)
     assert [_to_py(d)["url"] for d in _lua_list(card.decals)] == ["u/h"] and token.guid not in g.Mock.objects
-    assert g.ticketCount("White") == 0
+    assert g.ticketCount("White") == 0, "nothing more to pay"
+    assert sum("tickets; you have" in m for m in _lua_list(g.Mock.messages)) == warnings, "no ticket warning on the way"
 
     g.peelSticker("White", "White", 1, 1)
     g.Mock.flush()
     (token,) = [o for o in g.Mock.objects.values() if _notes(o).get("peel") == "White"]
+    g.ticketsCounter("White").Counter.setValue(4)
+    g.peelSticker("White", "White", 1, 4)  # P/T 5/3, 3 tickets
+    g.Mock.flush()
+    (pt,) = [o for o in g.Mock.objects.values() if _notes(o).get("peel") == "White" and o.guid != token.guid]
+    assert g.ticketCount("White") == 1
+    pt.menu[1]["fn"]("White")  # Put back on the sheet
+    assert g.ticketCount("White") == 4, "its tickets come back"
+    g.peelSticker("White", "White", 2, 4)  # 3 tickets... with 4: paid
+    g.Mock.flush()
+    g.peelSticker("White", "White", 3, 4)  # 3 more with 1 left: only a warning, it still comes off
+    g.Mock.flush()
+    assert any("costs 3 tickets; you have 1" in m for m in _lua_list(g.Mock.messages))
+    short = [o for o in g.Mock.objects.values() if _notes(o).get("peel") == "White" and _notes(o).get("k") == 3]
+    assert len(short) == 1 and _notes(short[0])["paid"] == 0 and g.ticketCount("White") == 1
+    short[0].menu[1]["fn"]("White")
+    assert g.ticketCount("White") == 1, "nothing was paid, nothing comes back"
     token.menu[1]["fn"]("White")  # Put back on the sheet
     assert token.guid not in g.Mock.objects
     assert any(m["label"].startswith("Peel: Name:") for m in _lua_list(sheet.menu)), "it is back on the sheet"

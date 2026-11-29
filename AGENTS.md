@@ -256,10 +256,11 @@ pick one at the table before the draft. Both saves share the sheets, tokens and 
   stickers", entering a hand (`onObjectEnterZone`) or a pile (`onObjectEnterContainer`) take them off;
   `nextGame` → `clearUnGame` removes stickers, sheets and counters. `un` persists (`unState`).
   **Peeling** (sheet first, beside the card-first picker): right-click one of your game sheets → "Peel: <sticker>"
-  (`addSheetMenu`, only unused ones) → `peelSticker` spawns a `Custom_Token` of the decal image (`PEEL_SCALE` by
-  kind, GMNotes `{peel, k, j}`, `peeled` marks it used) on the mat above the sheet; drop it on a card or token
-  (`peelDropped` via `unDropped` from `onObjectDrop`: `cardUnder`) and `applySticker` pays the tickets and sticks
-  it (too few tickets: it stays a token); "Put back on the sheet" (`unpeel`). **Sticker deck** (deck building,
+  (`addSheetMenu`, only unused ones) → `peelSticker` pays the ticket cost (`payTickets`: short, it only warns and
+  takes nothing, never refuses) and spawns a `Custom_Token` of the decal image (`PEEL_SCALE` by kind, GMNotes
+  `{peel, k, j, paid}`, `peeled` marks it used) on the mat above the sheet; drop it on a card or token
+  (`peelDropped` via `unDropped` from `onObjectDrop`: `cardUnder`) and `applySticker(..., paid)` sticks it with no
+  further cost or warning; "Put back on the sheet" (`unpeel`) returns the tickets it took. **Sticker deck** (deck building,
   `startStickerBuilding` from `startDeckBuilding`): below each mat a face-up "<color> sticker sheets" pile at
   `unSpot(color, 1)` (`stickerPileJson`: the set's deck shell with the sheets not in the deck) and, to its left,
   the sticker deck row (`stickerRowSpot`, `STICKER_ROW` side by side, then squeezed), at first the sheets the
